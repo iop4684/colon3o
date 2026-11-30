@@ -33,8 +33,6 @@ struct LibraryView: View {
     /// to it: every view carries its own copy of the switcher, so a new copy appears with the
     /// highlight on the previous view and slides it across, while the content changes at once.
     @State private var highlightedScope: Scope?
-    /// The view shown before the current one, so the slide knows which way to go.
-    @State private var previousScope: Scope?
     @AppStorage("library.sort") private var sort: Sort = .title
     @State private var favoritesOnly = false
     @State private var query = ""
@@ -64,7 +62,6 @@ struct LibraryView: View {
                 .onAppear { if highlightedScope == nil { highlightedScope = scope } }
                 .onChange(of: scope) { _, newScope in
                     selection.removeAll()
-                    previousScope = newScope
                     withAnimation(.snappy(duration: 0.3)) { highlightedScope = newScope }
                 }
                 .confirmationDialog("Merge into which album?", isPresented: $confirmMerge, titleVisibility: .visible) {
@@ -96,33 +93,23 @@ struct LibraryView: View {
                 }
             }
         } else {
-            // Changing view (swipe or switcher) slides the pages across, like a pager.
-            ZStack {
-                Group {
-                    switch scope {
-                    case .albums: albumsGrid
-                    case .songs: songsList
-                    case .artists: artistsList
-                    case .playlists: playlistsList
+            // The views sit side by side as pages: drag sideways from anywhere and the page follows
+            // your finger, like swiping between apps; the switcher still jumps straight to one.
+            TabView(selection: $scope) {
+                ForEach(Scope.allCases) { page in
+                    Group {
+                        switch page {
+                        case .albums: albumsGrid
+                        case .songs: songsList
+                        case .artists: artistsList
+                        case .playlists: playlistsList
+                        }
                     }
+                    .tag(page)
                 }
-                .id(scope)
-                .transition(.push(from: slideEdge))
             }
-            .animation(.smooth(duration: 0.35), value: scope)
-            // Swipe sideways to the next or previous view. UIKit swipes, recognized alongside the
-            // scroll view so vertical scrolling and the letter index keep working.
-            .gesture(SideSwipe(direction: .left) { swipe(by: 1) })
-            .gesture(SideSwipe(direction: .right) { swipe(by: -1) })
+            .tabViewStyle(.page(indexDisplayMode: .never))
         }
-    }
-
-    /// New view further right in the switcher: it comes in from the right.
-    private var slideEdge: Edge {
-        let all = Scope.allCases
-        let from = all.firstIndex(of: previousScope ?? scope) ?? 0
-        let to = all.firstIndex(of: scope) ?? 0
-        return to >= from ? .trailing : .leading
     }
 
     private var scopePicker: some View {
@@ -131,14 +118,6 @@ struct LibraryView: View {
             .padding(.bottom, 8)
     }
 
-    /// The next or previous view, for a sideways swipe across the content.
-    private func swipe(by step: Int) {
-        let all = Scope.allCases
-        guard !selecting, let index = all.firstIndex(of: scope) else { return }
-        let next = index + step
-        guard all.indices.contains(next) else { return }
-        scope = all[next]
-    }
 
     /// A segmented control drawn here rather than the system one, whose highlight can't start
     /// from a position the control never showed.
