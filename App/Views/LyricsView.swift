@@ -273,6 +273,8 @@ struct LyricsView: View {
                     }
                     .foregroundStyle(.white.opacity(0.85))
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .lyricCopyPopover(text: line, romaji: showRomaji ? romaji[index].map { $0.map(\.text).joined(separator: " ") } : nil)
                 }
             }
             .padding(.horizontal, 28)
@@ -376,6 +378,7 @@ private struct LyricRow: View, Equatable {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
+            .lyricCopyPopover(text: line.text, romaji: romaji.map { $0.map(\.text).joined(separator: " ") })
     }
 
     @ViewBuilder
@@ -673,5 +676,72 @@ private struct ScrollBounceDisabler: UIViewRepresentable {
                 }
             }
         }
+    }
+}
+
+/// Holding a lyric line opens it in a bubble with Copy (and Copy Romaji when it has romaji).
+private struct LyricCopyPopover: ViewModifier {
+    let text: String
+    let romaji: String?
+    @State private var shown = false
+
+    private var copyable: Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        return !trimmed.isEmpty && trimmed != "♪"
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onLongPressGesture(minimumDuration: 0.4) {
+                guard copyable else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                shown = true
+            }
+            .popover(isPresented: $shown, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(text).font(.body.weight(.semibold))
+                        if let romaji, !romaji.isEmpty {
+                            Text(romaji).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    Divider()
+                    copyButton("Copy", value: text)
+                    if let romaji, !romaji.isEmpty {
+                        Divider()
+                        copyButton("Copy Romaji", value: romaji)
+                    }
+                }
+                .frame(width: 300)
+                .presentationCompactAdaptation(.popover)
+            }
+    }
+
+    private func copyButton(_ title: String, value: String) -> some View {
+        Button {
+            UIPasteboard.general.string = value
+            shown = false
+        } label: {
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: "doc.on.doc").frame(width: 26)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private extension View {
+    func lyricCopyPopover(text: String, romaji: String?) -> some View {
+        modifier(LyricCopyPopover(text: text, romaji: romaji))
     }
 }
