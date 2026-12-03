@@ -238,8 +238,8 @@ actor LyricsService {
     }
 
     private func romanizationFile(_ cacheKey: String) -> URL {
-        // "-romaji2": saved since UtaTime was added, so songs looked up before get UtaTime too.
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji2.json")
+        // "-romaji3": saved since UtaTime was added (and fixed), so songs looked up before get UtaTime too.
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji3.json")
     }
 
     private func rememberRomanized(_ lines: [String: String], for cacheKey: String) {
