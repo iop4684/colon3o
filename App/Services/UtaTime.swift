@@ -1,16 +1,21 @@
 import Foundation
 
-/// Romaji written by people, from UtaTime (utatime.com). The site has no API, so its pages are
-/// read: a song has a Japanese page (/lyrics/<artist>/<song>/) and a romaji page at the same path
-/// under /global/, both with the lyrics as a numbered list whose lines correspond one to one.
-/// UtaTime has no timing; its romaji is matched to the synced lyrics by each line's text.
+/// Romaji (and English translations) written by people, from UtaTime (utatime.com). The site
+/// has no API, so its pages are read. A song's /global/ page has three blocks with the same
+/// numbered lines: #Romaji, #Original (the Japanese) and, for some songs, #English. UtaTime has no
+/// timing; the synced lyrics are matched to its Japanese as one continuous text.
 enum UtaTime {
     private static let base = "https://www.utatime.com"
     private static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
+    /// By `Musixmatch.key` of the synced line.
+    struct Found {
+        var romaji: [String: String] = [:]
+        var translation: [String: String] = [:]
+    }
+
     enum Outcome {
-        /// Romaji by line (`Musixmatch.key` of the Japanese line).
-        case found([String: String])
+        case found(Found)
         case notFound
         /// Offline, timed out or blocked.
         case unreachable
@@ -27,34 +32,35 @@ enum UtaTime {
         }
     }
 
-    private static func find(title: String, artist: String, lines: [String]) async throws -> [String: String]? {
+    private static func find(title: String, artist: String, lines: [String]) async throws -> Found? {
         guard lines.contains(where: Romaji.containsJapanese) else { return nil }
-        var tried = Set<String>()
         // The song is found on the artist's page. (The site's search is run by script, not a page.)
-        let finders: [() async throws -> [String]] = [{ try await fromArtistPage(title: title, artist: artist) }]
-        for find in finders {
-            let paths = try await find().filter { tried.insert($0).inserted }
-            for path in paths.prefix(5) {
-                guard let japanese = try await lyricLines(at: base + path, romaji: false) else { continue }
-                // Is this the song? Most of its Japanese lines should be somewhere in the page's lyrics.
-                let check = align(japanese: japanese, romaji: nil, to: lines)
-                let share = check.total == 0 ? 0 : Double(check.matched) / Double(check.total)
-                guard share >= 0.6 else {
-                    log("\(path) isn't this song (\(Int(share * 100))% of lines match)")
-                    continue
-                }
-                guard let latin = try await lyricLines(at: base + "/global" + path, romaji: true) else {
-                    log("no romaji page for \(path)")
-                    return nil
-                }
-                guard latin.count == japanese.count else {
-                    log("\(path): \(japanese.count) Japanese lines but \(latin.count) romaji lines")
-                    return nil
-                }
-                let result = align(japanese: japanese, romaji: latin, to: lines)
-                log("found \(path): romaji for \(result.matched) of \(result.total) Japanese lines")
-                return result.lines
+        for path in try await fromArtistPage(title: title, artist: artist).prefix(5) {
+            guard let html = try await page(URL(string: base + "/global" + path)!) else {
+                log("no romaji page for \(path)")
+                continue
             }
+            guard let japanese = panel("Original", in: html), let romaji = panel("Romaji", in: html) else {
+                log("couldn't read the lyrics on /global\(path)")
+                continue
+            }
+            // Is this the song? Most of its Japanese lines should be somewhere in UtaTime's.
+            let check = align(japanese: japanese, romaji: nil, translation: nil, to: lines)
+            let share = check.total == 0 ? 0 : Double(check.matched) / Double(check.total)
+            guard share >= 0.6 else {
+                log("\(path) isn't this song (\(Int(share * 100))% of lines match)")
+                continue
+            }
+            guard romaji.count == japanese.count else {
+                log("\(path): \(japanese.count) Japanese lines but \(romaji.count) romaji lines")
+                return nil
+            }
+            var english = panel("English", in: html)
+            if english?.count != japanese.count { english = nil }
+            let result = align(japanese: japanese, romaji: romaji, translation: english, to: lines)
+            log("found \(path): romaji for \(result.matched) of \(result.total) Japanese lines"
+                + (english == nil ? ", no translation" : ", with translation"))
+            return Found(romaji: result.romaji, translation: result.translation)
         }
         log("not found: \(artist) – \(title)")
         return nil
@@ -89,11 +95,13 @@ enum UtaTime {
     }
 
     /// Matches the song's lines to UtaTime's as one continuous run of text, so it doesn't matter
-    /// where either splits its lines: each synced line is found in UtaTime's lyrics (in order,
-    /// allowing repeats), and gets the romaji of the part it covers — whole lines, or the matching
-    /// words of a line it shares with the next synced line. Returns romaji by `Musixmatch.key`
-    /// of the synced line, and how many of the song's Japanese lines were found.
-    private static func align(japanese: [String], romaji: [String]?, to song: [String]) -> (lines: [String: String], matched: Int, total: Int) {
+    /// where either splits its lines: each synced line is found in UtaTime's Japanese (in order,
+    /// allowing repeats) and gets the romaji of the part it covers: whole lines, or the matching
+    /// words of a line it shares with the next synced line. A few characters at either end that
+    /// UtaTime leaves out (an "あぁ" before a line) are allowed and read by this app. Each of
+    /// UtaTime's translated lines goes to the synced line where it starts.
+    private static func align(japanese: [String], romaji: [String]?, translation: [String]?,
+                              to song: [String]) -> (romaji: [String: String], translation: [String: String], matched: Int, total: Int) {
         let texts = japanese.map(withoutReadings)
         let keys = texts.map(keyed)
         var stream: [Character] = []
@@ -121,33 +129,62 @@ enum UtaTime {
             return Int((Double(position) / Double(length) * Double(count)).rounded())
         }
 
-        var result: [String: String] = [:]
+        var romajiResult: [String: String] = [:], translationResult: [String: String] = [:]
         var matched = 0, total = 0
         var cursor = 0
         for line in song where Romaji.containsJapanese(line) {
-            let needle = keyed(withoutReadings(line)).characters
-            guard !needle.isEmpty else { continue }
+            let clean = withoutReadings(line)
+            let needle = keyed(clean)
+            guard !needle.characters.isEmpty else { continue }
             total += 1
-            guard let start = firstIndex(of: needle, in: stream, from: cursor) ?? firstIndex(of: needle, in: stream, from: 0) else { continue }
-            let end = start + needle.count  // Exclusive.
+            // The whole line, else with up to a few characters off either end.
+            let maxTrim = min(4, needle.characters.count / 3)
+            var hit: (start: Int, head: Int, tail: Int)?
+            search: for trim in 0...maxTrim {
+                for head in 0...trim {
+                    let tail = trim - head
+                    let part = Array(needle.characters[head..<(needle.characters.count - tail)])
+                    if let start = firstIndex(of: part, in: stream, from: cursor) ?? firstIndex(of: part, in: stream, from: 0) {
+                        hit = (start, head, tail)
+                        break search
+                    }
+                }
+            }
+            guard let hit else { continue }
+            let start = hit.start
+            let end = start + needle.characters.count - hit.head - hit.tail  // Exclusive.
             cursor = end
             matched += 1
-            guard romaji != nil else { continue }
+            let key = Musixmatch.key(line)
+            if let translation, translationResult[key] == nil {
+                let starting = (owner[start]...owner[end - 1]).filter { $0 != owner[start] || place[start] == 0 }
+                let text = starting.map { translation[$0].trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                if !text.isEmpty { translationResult[key] = text.joined(separator: " ") }
+            }
+            guard romaji != nil, romajiResult[key] == nil else { continue }
             var parts: [String] = []
+            // The characters UtaTime left out, read by this app.
+            let utf16 = Array(clean.utf16)
+            if hit.head > 0, let read = Romaji.of(String(decoding: utf16[..<needle.offsets[hit.head]], as: UTF16.self)) {
+                parts.append(read)
+            }
             for index in owner[start]...owner[end - 1] {
                 let from = index == owner[start] ? place[start] : 0
                 let to = index == owner[end - 1] ? place[end - 1] + 1 : keys[index].characters.count
                 let first = wordIndex(index, at: from), last = wordIndex(index, at: to)
                 if first < last { parts += words[index][first..<last] }
             }
-            let key = Musixmatch.key(line)
-            if !parts.isEmpty, result[key] == nil { result[key] = parts.joined(separator: " ") }
+            if hit.tail > 0 {
+                let from = needle.offsets[needle.characters.count - hit.tail]
+                if let read = Romaji.of(String(decoding: utf16[from...], as: UTF16.self)) { parts.append(read) }
+            }
+            if !parts.isEmpty { romajiResult[key] = parts.joined(separator: " ") }
         }
-        return (result, matched, total)
+        return (romajiResult, translationResult, matched, total)
     }
 
     private static func firstIndex(of needle: [Character], in haystack: [Character], from start: Int) -> Int? {
-        guard needle.count <= haystack.count, start <= haystack.count - needle.count else { return nil }
+        guard !needle.isEmpty, needle.count <= haystack.count, start <= haystack.count - needle.count else { return nil }
         var index = start
         while index <= haystack.count - needle.count {
             if haystack[index] == needle[0], Array(haystack[index..<(index + needle.count)]) == needle { return index }
@@ -191,84 +228,14 @@ enum UtaTime {
         return []
     }
 
-    /// The lyrics on a song page, one string per line. The page carries the whole lyrics as one
-    /// run of text in its structured data (lines joined by spaces); the lines are the longest run
-    /// of the page's visible lines that follow that text in order, so the page's layout doesn't
-    /// matter.
-    private static func lyricLines(at address: String, romaji: Bool) async throws -> [String]? {
-        guard let url = URL(string: address), let html = try await page(url) else { return nil }
-        // The romaji page also carries the Japanese; only the text in the wanted script counts.
-        let texts = structuredLyrics(in: html).filter { Romaji.containsJapanese($0) != romaji }
-            .map(Musixmatch.key).filter { $0.count >= 10 }
-        guard !texts.isEmpty else {
-            log("no lyrics data on \(url.path)")
-            return nil
-        }
-        // Visible text, one line per line break or block.
-        var visible = html.replacingOccurrences(of: #"<(script|style|noscript)[^>]*>.*?</\1>"#, with: "",
-                                                options: [.regularExpression, .caseInsensitive])
-        visible = visible.replacingOccurrences(of: #"<br\s*/?>|</?(p|div|li|ol|ul|h[1-6]|span|section|article|tr|td)\b[^>]*>"#,
-                                               with: "\n", options: [.regularExpression, .caseInsensitive])
-        let lines = visible.components(separatedBy: "\n").map { line -> String in
-            var text = plainText(line)
-            // Line numbers, when they're part of the text ("12.").
-            if let range = text.range(of: #"^\d{1,3}\.\s*"#, options: .regularExpression) { text.removeSubrange(range) }
-            return text
-        }.filter { !$0.isEmpty }
-        var best: [String] = []
-        for text in texts {
-            var run: [String] = []
-            var cursor = text.startIndex
-            func close() {
-                if run.count > best.count { best = run }
-                run = []
-                cursor = text.startIndex
-            }
-            for line in lines {
-                let key = Musixmatch.key(line)
-                guard !key.isEmpty else { continue }
-                // In order, and not far ahead: the next line of the lyrics follows the last one.
-                if let found = text.range(of: key, range: cursor..<text.endIndex),
-                   run.isEmpty || text.distance(from: cursor, to: found.lowerBound) <= 2 {
-                    run.append(line)
-                    cursor = found.upperBound
-                } else if let found = text.range(of: key) {
-                    close()
-                    run.append(line)
-                    cursor = found.upperBound
-                } else {
-                    close()
-                }
-            }
-            close()
-        }
-        guard best.count >= 2 else {
-            log("couldn't find the lyrics lines on \(url.path) (\(lines.count) lines of text)")
-            return nil
-        }
-        return best
-    }
-
-    /// The lyrics texts in the page's structured data (JSON-LD): every "text" under a "lyrics" or
-    /// "workExample" entry.
-    private static func structuredLyrics(in html: String) -> [String] {
-        var found: [String] = []
-        func collect(_ value: Any, inLyrics: Bool) {
-            if let dictionary = value as? [String: Any] {
-                for (key, item) in dictionary {
-                    if inLyrics, key == "text", let text = item as? String { found.append(text) }
-                    collect(item, inLyrics: inLyrics || key == "lyrics" || key == "workExample")
-                }
-            } else if let array = value as? [Any] {
-                for item in array { collect(item, inLyrics: inLyrics) }
-            }
-        }
-        for script in matches(#"<script[^>]*application/ld\+json[^>]*>(.*?)</script>"#, in: html) {
-            if let data = script.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) {
-                collect(json, inLyrics: false)
-            }
-        }
-        return found
+    /// The lines of one block of a /global/ page (#Romaji, #Original, #English): its
+    /// <span class="line-text"> elements, blank lines kept, so the blocks line up one to one.
+    private static func panel(_ id: String, in html: String) -> [String]? {
+        guard let block = html.range(of: "id=\"\(id)\""),
+              let text = html.range(of: "class=\"olyrictext", range: block.upperBound..<html.endIndex) else { return nil }
+        let end = html.range(of: "class=\"olyrictext", range: text.upperBound..<html.endIndex)?.lowerBound ?? html.endIndex
+        let lines = matches(#"<span class="line-text">(.*?)</span>"#, in: String(html[text.upperBound..<end])).map(plainText)
+        return lines.count >= 2 ? lines : nil
     }
 
     /// The page, or nil when there's no such page (404). Throws when the site can't be reached.

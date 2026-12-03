@@ -806,6 +806,7 @@ struct PlayerMoreMenu: View, Equatable {
     let actions: Actions
 
     @AppStorage(LyricsView.romajiKey) private var showRomaji = true
+    @AppStorage(LyricsView.translationKey) private var showTranslation = true
     @AppStorage(PerformanceTest.meterKey) private var showMeter = false
     @AppStorage(PerformanceTest.noSweepKey) private var noSweep = false
     @AppStorage(PerformanceTest.noFadeKey) private var noFade = false
@@ -855,6 +856,9 @@ struct PlayerMoreMenu: View, Equatable {
                     row("Adjust Lyrics Timing…", "timer", then: actions.adjustTiming)
                     row("Import Lyrics (.lrc)…", "doc.text", then: actions.importLyrics)
                     Toggle(isOn: $showRomaji) { Label("Romaji", systemImage: "character.textbox") }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                    Toggle(isOn: $showTranslation) { Label("Translation", systemImage: "translate") }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
                     if lyricsFile != .none {

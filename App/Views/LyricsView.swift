@@ -33,11 +33,15 @@ struct LyricsView: View {
     @State private var romaji: [Int: [Romaji.Piece]] = [:]
     /// Bumped when the romaji changes, so the column can compare one number instead of all of it.
     @State private var romajiVersion = 0
+    /// UtaTime's English translation, by line id (synced) or line number (plain).
+    @State private var translations: [Int: String] = [:]
+    @AppStorage(LyricsView.translationKey) private var showTranslation = true
     @AppStorage(LyricsView.romajiKey) private var showRomaji = true
     @AppStorage(PerformanceTest.noFadeKey) private var noFade = false
     @AppStorage(PerformanceTest.noSweepKey) private var noSweep = false
 
     static let romajiKey = "lyrics.showRomaji"
+    static let translationKey = "lyrics.showTranslation"
 
     var body: some View {
         Group {
@@ -140,6 +144,7 @@ struct LyricsView: View {
         isLoading = true
         progress = [:]
         romajiNote = nil
+        translations = [:]
         let file = LibraryStore.lyricsURL(for: track)
         if let local = await Task.detached(priority: .userInitiated, operation: { LyricsService.localLyrics(at: file) }).value {
             lyrics = local
@@ -169,11 +174,12 @@ struct LyricsView: View {
                                                              album: albumTitle, duration: track.duration, lines: lineTexts)
             guard !Task.isCancelled else { return }
             romajiNote = Self.note(for: human)
+            translations = Self.translations(loaded, from: human.translation)
             if !human.lines.isEmpty {
                 let lines = human.lines
                 romaji = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: lines) }.value
-                romajiVersion += 1
             }
+            romajiVersion += 1
         }
         router.lyricsLoaded()
     }
@@ -187,19 +193,34 @@ struct LyricsView: View {
     }
 
     /// Each line's romaji: Musixmatch's (written by people) when it has that line, otherwise made here.
+    /// The translation by line id (synced) or number (plain).
+    private static func translations(_ lyrics: Lyrics?, from byKey: [String: String]) -> [Int: String] {
+        guard !byKey.isEmpty else { return [:] }
+        var result: [Int: String] = [:]
+        switch lyrics {
+        case let .synced(lines):
+            for line in lines { if let text = byKey[Musixmatch.key(line.text)] { result[line.id] = text } }
+        case let .plain(lines):
+            for (index, line) in lines.enumerated() { if let text = byKey[Musixmatch.key(line)] { result[index] = text } }
+        default: break
+        }
+        return result
+    }
+
     /// Where the romaji came from, and whether UtaTime was checked.
     private static func note(for human: HumanRomaji) -> String {
         let utaTime: String? = switch human.utaTime {
         case .notNeeded: nil
-        case .found: "UtaTime ✓"
+        case .found: human.translation.isEmpty ? "UtaTime ✓" : "UtaTime ✓ · translation from UtaTime"
         case .notFound: "not on UtaTime"
         case .unreachable: "couldn't reach UtaTime"
         }
         if human.fromMusixmatch {
-            return "Romaji from Musixmatch" + (human.utaTime == .found ? " + UtaTime" : utaTime.map { " · \($0)" } ?? "")
+            let translated = human.translation.isEmpty ? "" : " · translation from UtaTime"
+            return "Romaji from Musixmatch" + (human.utaTime == .found ? " + UtaTime" + translated : utaTime.map { " · \($0)" } ?? "")
         }
         switch human.utaTime {
-        case .found: return "Romaji from UtaTime"
+        case .found: return "Romaji from UtaTime" + (human.translation.isEmpty ? "" : " · translation too")
         case .notNeeded: return "Romaji: automatic"
         default: return "Romaji: automatic · \(utaTime ?? "")"
         }
@@ -254,6 +275,8 @@ struct LyricsView: View {
                 LyricColumn(lines: lines,
                             romaji: showRomaji ? romaji : [:],
                             romajiVersion: showRomaji ? romajiVersion : -1,
+                            translations: showTranslation ? translations : [:],
+                            translationsOn: showTranslation,
                             active: active,
                             browsing: browsing,
                             position: noSweep ? 0 : position + timingLead,
@@ -331,6 +354,9 @@ struct LyricsView: View {
                         if showRomaji, let pieces = romaji[index] {
                             Text(pieces.map(\.text).joined(separator: " ")).font(.system(size: 15, weight: .semibold)).opacity(0.75)
                         }
+                        if showTranslation, let translation = translations[index] {
+                            Text(translation).font(LyricsFont.translation).opacity(0.6).padding(.top, 2)
+                        }
                     }
                     .foregroundStyle(.white.opacity(0.85))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -369,6 +395,9 @@ private struct LyricColumn: View, Equatable {
     let lines: [LyricLine]
     let romaji: [Int: [Romaji.Piece]]
     let romajiVersion: Int
+    /// UtaTime's translation by line id (empty when off); changes with romajiVersion.
+    let translations: [Int: String]
+    let translationsOn: Bool
     let active: Int
     let browsing: Bool
     /// Playback position (with any timing lead), used by the current line and interludes only.
@@ -381,6 +410,7 @@ private struct LyricColumn: View, Equatable {
 
     static func == (a: LyricColumn, b: LyricColumn) -> Bool {
         a.active == b.active && a.browsing == b.browsing && a.position == b.position && a.romajiVersion == b.romajiVersion
+            && a.translationsOn == b.translationsOn
             && a.sweeps == b.sweeps
             && a.lines.count == b.lines.count && a.lines.first?.time == b.lines.first?.time
     }
@@ -392,6 +422,7 @@ private struct LyricColumn: View, Equatable {
                 let usesClock = isActive || line.text == "♪"
                 LyricRow(line: line,
                          romaji: romaji[line.id],
+                         translation: translations[line.id],
                          isActive: isActive,
                          sweeps: sweeps,
                          distance: active < 0 ? 1 : abs(line.id - active),
@@ -412,6 +443,8 @@ private struct LyricColumn: View, Equatable {
 private struct LyricRow: View, Equatable {
     let line: LyricLine
     let romaji: [Romaji.Piece]?
+    /// Not synced: shown under the line as it is.
+    let translation: String?
     let isActive: Bool
     var sweeps = true
     let distance: Int
@@ -422,12 +455,17 @@ private struct LyricRow: View, Equatable {
 
     static func == (a: LyricRow, b: LyricRow) -> Bool {
         a.line.id == b.line.id && a.isActive == b.isActive && a.sweeps == b.sweeps && a.distance == b.distance && a.browsing == b.browsing
-            && a.position == b.position && a.romaji == b.romaji
+            && a.position == b.position && a.romaji == b.romaji && a.translation == b.translation
             && a.next == b.next && a.line == b.line
     }
 
     var body: some View {
-        content
+        VStack(alignment: .leading, spacing: 6) {
+            content
+            if let translation {
+                Text(translation).font(LyricsFont.translation).opacity(0.7)
+            }
+        }
             // Full height whatever the column's size, so long lines wrap instead of being cut off.
             .fixedSize(horizontal: false, vertical: true)
             // No per-line blur: each one is an extra offscreen render, redone on every frame the
@@ -485,6 +523,7 @@ private struct InterludeDots: View {
 enum LyricsFont {
     static let line = Font.system(size: 32, weight: .bold)
     static let romaji = Font.system(size: 17, weight: .semibold)
+    static let translation = Font.system(size: 16, weight: .medium)
 }
 
 /// One line lighting up word by word, the way Apple Music does: a soft-edged sweep runs left to
