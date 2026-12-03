@@ -14,13 +14,12 @@ enum UtaTime {
         let songKeys = Set(lines.map(Musixmatch.key).filter { !$0.isEmpty })
         guard !songKeys.isEmpty else { return [:] }
         var tried = Set<String>()
-        // The artist's page first (cheap and exact when the address is guessed right), then search.
-        var finders: [() async -> [String]] = [{ await fromArtistPage(title: title, artist: artist) }]
-        for query in [title, "\(title) \(artist)"] { finders.append({ await search(query) }) }
+        // The song is found on the artist's page. (The site's search is run by script, not a page.)
+        let finders: [() async -> [String]] = [{ await fromArtistPage(title: title, artist: artist) }]
         for find in finders {
             let paths = await find().filter { tried.insert($0).inserted }
             for path in paths.prefix(5) {
-                guard let japanese = await lyricLines(at: base + path) else { continue }
+                guard let japanese = await lyricLines(at: base + path, romaji: false) else { continue }
                 let keys = japanese.map(Musixmatch.key).filter { !$0.isEmpty }
                 guard !keys.isEmpty else { continue }
                 let overlap = Double(keys.filter(songKeys.contains).count) / Double(keys.count)
@@ -28,7 +27,7 @@ enum UtaTime {
                     log("\(path) isn't this song (\(Int(overlap * 100))% of lines match)")
                     continue
                 }
-                guard let latin = await lyricLines(at: base + "/global" + path) else {
+                guard let latin = await lyricLines(at: base + "/global" + path, romaji: true) else {
                     log("no romaji page for \(path)")
                     return [:]
                 }
@@ -58,22 +57,6 @@ enum UtaTime {
     }
 
     // MARK: Pages
-
-    /// The site's search form (address, field name), read from its home page once.
-    private static let searchForm = Task<(action: String, field: String)?, Never> {
-        guard let html = await page(URL(string: base + "/")!) else { return nil }
-        for form in matches(#"(<form[^>]*>.*?</form>)"#, in: html) {
-            guard let input = matches(#"(<input[^>]*(?:type=["']?search|name=["']?(?:s|q|keyword|kw|word)["' >])[^>]*>)"#, in: form).first,
-                  let field = matches(#"name=["']?([^"' >]+)"#, in: input).first else { continue }
-            var action = matches(#"action=["']?([^"' >]+)"#, in: form).first ?? "/"
-            action = action.replacingOccurrences(of: "&amp;", with: "&")
-            if action.hasPrefix("/") { action = base + action }
-            log("search form: \(action) ?\(field)=")
-            return (action, field)
-        }
-        log("no search form on the home page")
-        return nil
-    }
 
     /// Song page paths for this title from the artist's page, whose address is guessed from the
     /// artist's name in romaji (ヨルシカ → /lyrics/yorushika/), in both name orders.
@@ -110,36 +93,84 @@ enum UtaTime {
         return []
     }
 
-    /// Song page paths (/lyrics/<artist>/<song>/) from the site's search, best first.
-    private static func search(_ query: String) async -> [String] {
-        guard let form = await searchForm.value, var components = URLComponents(string: form.action) else { return [] }
-        components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: form.field, value: query)]
-        guard let url = components.url, let html = await page(url) else { return [] }
-        let pattern = #"(?:https?://www\.utatime\.com)?(?:/global)?(/lyrics/[^/"'?#\s]+/[^/"'?#\s]+/)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        var seen = Set<String>()
-        var paths: [String] = []
-        for match in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
-            guard let range = Range(match.range(at: 1), in: html) else { continue }
-            let path = String(html[range])
-            if path.hasSuffix("/english/") || path.hasPrefix("/lyrics/page/") { continue }
-            if seen.insert(path).inserted { paths.append(path) }
-        }
-        if paths.isEmpty { log("search \"\(query)\": no results") }
-        return paths
-    }
-
-    /// The lyrics on a song page, one string per line (blank lines kept), from its longest
-    /// numbered list.
-    private static func lyricLines(at address: String) async -> [String]? {
+    /// The lyrics on a song page, one string per line. The page carries the whole lyrics as one
+    /// run of text in its structured data (lines joined by spaces); the lines are the longest run
+    /// of the page's visible lines that follow that text in order, so the page's layout doesn't
+    /// matter.
+    private static func lyricLines(at address: String, romaji: Bool) async -> [String]? {
         guard let url = URL(string: address), let html = await page(url) else { return nil }
-        let lists = matches(#"<ol[^>]*>(.*?)</ol>"#, in: html)
-        let items = lists.map { matches(#"<li[^>]*>(.*?)</li>"#, in: $0) }.max { $0.count < $1.count } ?? []
-        guard items.count >= 2 else {
-            log("no lyrics list on \(address)")
+        // The romaji page also carries the Japanese; only the text in the wanted script counts.
+        let texts = structuredLyrics(in: html).filter { Romaji.containsJapanese($0) != romaji }
+            .map(Musixmatch.key).filter { $0.count >= 10 }
+        guard !texts.isEmpty else {
+            log("no lyrics data on \(url.path)")
             return nil
         }
-        return items.map(plainText)
+        // Visible text, one line per line break or block.
+        var visible = html.replacingOccurrences(of: #"<(script|style|noscript)[^>]*>.*?</\1>"#, with: "",
+                                                options: [.regularExpression, .caseInsensitive])
+        visible = visible.replacingOccurrences(of: #"<br\s*/?>|</?(p|div|li|ol|ul|h[1-6]|span|section|article|tr|td)\b[^>]*>"#,
+                                               with: "\n", options: [.regularExpression, .caseInsensitive])
+        let lines = visible.components(separatedBy: "\n").map { line -> String in
+            var text = plainText(line)
+            // Line numbers, when they're part of the text ("12.").
+            if let range = text.range(of: #"^\d{1,3}\.\s*"#, options: .regularExpression) { text.removeSubrange(range) }
+            return text
+        }.filter { !$0.isEmpty }
+        var best: [String] = []
+        for text in texts {
+            var run: [String] = []
+            var cursor = text.startIndex
+            func close() {
+                if run.count > best.count { best = run }
+                run = []
+                cursor = text.startIndex
+            }
+            for line in lines {
+                let key = Musixmatch.key(line)
+                guard !key.isEmpty else { continue }
+                // In order, and not far ahead: the next line of the lyrics follows the last one.
+                if let found = text.range(of: key, range: cursor..<text.endIndex),
+                   run.isEmpty || text.distance(from: cursor, to: found.lowerBound) <= 2 {
+                    run.append(line)
+                    cursor = found.upperBound
+                } else if let found = text.range(of: key) {
+                    close()
+                    run.append(line)
+                    cursor = found.upperBound
+                } else {
+                    close()
+                }
+            }
+            close()
+        }
+        guard best.count >= 2 else {
+            log("couldn't find the lyrics lines on \(url.path) (\(lines.count) lines of text)")
+            return nil
+        }
+        return best
+    }
+
+    /// The lyrics texts in the page's structured data (JSON-LD): every "text" under a "lyrics" or
+    /// "workExample" entry.
+    private static func structuredLyrics(in html: String) -> [String] {
+        var found: [String] = []
+        func collect(_ value: Any, inLyrics: Bool) {
+            if let dictionary = value as? [String: Any] {
+                for (key, item) in dictionary {
+                    if inLyrics, key == "text", let text = item as? String { found.append(text) }
+                    collect(item, inLyrics: inLyrics || key == "lyrics" || key == "workExample")
+                }
+            } else if let array = value as? [Any] {
+                for item in array { collect(item, inLyrics: inLyrics) }
+            }
+        }
+        for script in matches(#"<script[^>]*application/ld\+json[^>]*>(.*?)</script>"#, in: html) {
+            if let data = script.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) {
+                collect(json, inLyrics: false)
+            }
+        }
+        return found
     }
 
     private static func page(_ url: URL, quietly: Bool = false) async -> String? {
