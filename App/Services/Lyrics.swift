@@ -259,8 +259,8 @@ actor LyricsService {
     // MARK: Romanization
 
     private func romanizationFile(_ cacheKey: String) -> URL {
-        // "-romaji4": saved since UtaTime was added (and fixed), so songs looked up before get UtaTime too.
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji4.json")
+        // "-romaji5": saved since UtaTime was added (and fixed), so songs looked up before get UtaTime too.
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji5.json")
     }
 
     /// Lookups under way, by song, so two at once for the same song share one.

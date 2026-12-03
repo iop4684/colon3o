@@ -28,8 +28,7 @@ enum UtaTime {
     }
 
     private static func find(title: String, artist: String, lines: [String]) async throws -> [String: String]? {
-        let songKeys = Set(lines.map(Musixmatch.key).filter { !$0.isEmpty })
-        guard !songKeys.isEmpty else { return nil }
+        guard lines.contains(where: Romaji.containsJapanese) else { return nil }
         var tried = Set<String>()
         // The song is found on the artist's page. (The site's search is run by script, not a page.)
         let finders: [() async throws -> [String]] = [{ try await fromArtistPage(title: title, artist: artist) }]
@@ -37,11 +36,11 @@ enum UtaTime {
             let paths = try await find().filter { tried.insert($0).inserted }
             for path in paths.prefix(5) {
                 guard let japanese = try await lyricLines(at: base + path, romaji: false) else { continue }
-                let keys = japanese.map(Musixmatch.key).filter { !$0.isEmpty }
-                guard !keys.isEmpty else { continue }
-                let overlap = Double(keys.filter(songKeys.contains).count) / Double(keys.count)
-                guard overlap >= 0.4 else {
-                    log("\(path) isn't this song (\(Int(overlap * 100))% of lines match)")
+                // Is this the song? Most of its Japanese lines should be somewhere in the page's lyrics.
+                let check = align(japanese: japanese, romaji: nil, to: lines)
+                let share = check.total == 0 ? 0 : Double(check.matched) / Double(check.total)
+                guard share >= 0.6 else {
+                    log("\(path) isn't this song (\(Int(share * 100))% of lines match)")
                     continue
                 }
                 guard let latin = try await lyricLines(at: base + "/global" + path, romaji: true) else {
@@ -52,28 +51,110 @@ enum UtaTime {
                     log("\(path): \(japanese.count) Japanese lines but \(latin.count) romaji lines")
                     return nil
                 }
-                var result: [String: String] = [:]
-                for (index, (ja, ro)) in zip(japanese, latin).enumerated() {
-                    let key = Musixmatch.key(ja)
-                    let romaji = ro.trimmingCharacters(in: .whitespaces)
-                    guard !key.isEmpty, !romaji.isEmpty, Romaji.containsJapanese(ja) else { continue }
-                    if result[key] == nil { result[key] = romaji }
-                    // A synced line that's two of UtaTime's lines run together.
-                    if index + 1 < japanese.count {
-                        let nextRomaji = latin[index + 1].trimmingCharacters(in: .whitespaces)
-                        let joined = Musixmatch.key(ja + japanese[index + 1])
-                        if !nextRomaji.isEmpty, result[joined] == nil { result[joined] = romaji + " " + nextRomaji }
-                    }
-                }
-                log("found \(path): \(japanese.count) lines, \(Int(overlap * 100))% match")
-                return result
+                let result = align(japanese: japanese, romaji: latin, to: lines)
+                log("found \(path): romaji for \(result.matched) of \(result.total) Japanese lines")
+                return result.lines
             }
         }
         log("not found: \(artist) – \(title)")
         return nil
     }
 
-    // MARK: Pages
+    // MARK: Matching
+
+    /// A line cut down to its letters and digits (the same as `Musixmatch.key`), with where each
+    /// kept character sits in the line (UTF-16), to map a match back onto the words.
+    private struct Keyed {
+        var characters: [Character] = []
+        var offsets: [Int] = []
+    }
+
+    private static func keyed(_ line: String) -> Keyed {
+        var result = Keyed()
+        var offset = 0
+        for character in line {
+            let normalized = String(character).precomposedStringWithCompatibilityMapping.lowercased()
+            for scalar in normalized.unicodeScalars where CharacterSet.alphanumerics.contains(scalar) {
+                result.characters.append(Character(scalar))
+                result.offsets.append(offset)
+            }
+            offset += String(character).utf16.count
+        }
+        return result
+    }
+
+    /// Readings written after a word in brackets (色彩(いろ)), which the synced lyrics don't have.
+    private static func withoutReadings(_ line: String) -> String {
+        line.replacingOccurrences(of: #"[（(][ぁ-ゖァ-ヺー・]+[）)]"#, with: "", options: .regularExpression)
+    }
+
+    /// Matches the song's lines to UtaTime's as one continuous run of text, so it doesn't matter
+    /// where either splits its lines: each synced line is found in UtaTime's lyrics (in order,
+    /// allowing repeats), and gets the romaji of the part it covers — whole lines, or the matching
+    /// words of a line it shares with the next synced line. Returns romaji by `Musixmatch.key`
+    /// of the synced line, and how many of the song's Japanese lines were found.
+    private static func align(japanese: [String], romaji: [String]?, to song: [String]) -> (lines: [String: String], matched: Int, total: Int) {
+        let texts = japanese.map(withoutReadings)
+        let keys = texts.map(keyed)
+        var stream: [Character] = []
+        var owner: [Int] = []     // Which UtaTime line each character of the stream is from.
+        var place: [Int] = []     // Its place among that line's characters.
+        for (index, key) in keys.enumerated() {
+            stream += key.characters
+            owner += Array(repeating: index, count: key.characters.count)
+            place += Array(0..<key.characters.count)
+        }
+        let words = romaji?.map { $0.split(whereSeparator: \.isWhitespace).map(String.init) } ?? []
+        var pieces: [Int: [Romaji.Piece]?] = [:]
+
+        /// Which word of UtaTime line `line` starts at its character `position`.
+        func wordIndex(_ line: Int, at position: Int) -> Int {
+            let count = words[line].count, length = keys[line].characters.count
+            if position <= 0 { return 0 }
+            if position >= length { return count }
+            // When this app finds as many words in the Japanese as the romaji has, cut where they do.
+            if pieces[line] == nil { pieces[line] = Romaji.pieces(texts[line]) }
+            if let found = pieces[line] ?? nil, found.count == count {
+                let offset = keys[line].offsets[position]
+                return found.filter { $0.location < offset }.count
+            }
+            return Int((Double(position) / Double(length) * Double(count)).rounded())
+        }
+
+        var result: [String: String] = [:]
+        var matched = 0, total = 0
+        var cursor = 0
+        for line in song where Romaji.containsJapanese(line) {
+            let needle = keyed(withoutReadings(line)).characters
+            guard !needle.isEmpty else { continue }
+            total += 1
+            guard let start = firstIndex(of: needle, in: stream, from: cursor) ?? firstIndex(of: needle, in: stream, from: 0) else { continue }
+            let end = start + needle.count  // Exclusive.
+            cursor = end
+            matched += 1
+            guard romaji != nil else { continue }
+            var parts: [String] = []
+            for index in owner[start]...owner[end - 1] {
+                let from = index == owner[start] ? place[start] : 0
+                let to = index == owner[end - 1] ? place[end - 1] + 1 : keys[index].characters.count
+                let first = wordIndex(index, at: from), last = wordIndex(index, at: to)
+                if first < last { parts += words[index][first..<last] }
+            }
+            let key = Musixmatch.key(line)
+            if !parts.isEmpty, result[key] == nil { result[key] = parts.joined(separator: " ") }
+        }
+        return (result, matched, total)
+    }
+
+    private static func firstIndex(of needle: [Character], in haystack: [Character], from start: Int) -> Int? {
+        guard needle.count <= haystack.count, start <= haystack.count - needle.count else { return nil }
+        var index = start
+        while index <= haystack.count - needle.count {
+            if haystack[index] == needle[0], Array(haystack[index..<(index + needle.count)]) == needle { return index }
+            index += 1
+        }
+        return nil
+    }
 
     /// Song page paths for this title from the artist's page, whose address is guessed from the
     /// artist's name in romaji (ヨルシカ → /lyrics/yorushika/), in both name orders.
