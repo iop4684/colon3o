@@ -32,10 +32,32 @@ enum LyricsOrigin {
 }
 
 /// Online lyrics sources.
+/// In the order their lyrics are preferred (see `ranked` in `lyrics(…)`).
 enum LyricsSource: String, CaseIterable {
-    case lrclib = "LRCLIB"
-    case petit = "PetitLyrics"
     case musixmatch = "Musixmatch"
+    case petit = "PetitLyrics"
+    case lrclib = "LRCLIB"
+}
+
+/// Where one source's lookup stands, for the loading screen.
+enum LyricsSourceStatus: Equatable {
+    case checking, found, nothing, failed
+}
+
+/// Romaji written by people for a song, and where it came from.
+struct HumanRomaji: Codable, Equatable {
+    enum UtaTimeCheck: String, Codable {
+        /// Musixmatch had romaji for every line, so UtaTime wasn't needed.
+        case notNeeded
+        case found
+        case notFound
+        /// Offline, timed out or blocked: asked again next time.
+        case unreachable
+    }
+
+    var lines: [String: String] = [:]
+    var fromMusixmatch = false
+    var utaTime: UtaTimeCheck = .notNeeded
 }
 
 extension Array where Element == LyricsSource {
@@ -129,8 +151,8 @@ actor LyricsService {
     }
 
     /// nil means a lookup failed (offline, server error) and nothing was found elsewhere, so the
-    /// caller can offer a retry. `saveTo` is where found lyrics are kept as a .lrc; `onPending`
-    /// hears which sources are still being asked.
+    /// caller can offer a retry. `saveTo` is where found lyrics are kept as a .lrc; `onProgress`
+    /// hears how each source's lookup stands.
     ///
     /// All sources are asked at once and the best answer wins, Musixmatch first at each level:
     /// word-synced (Musixmatch, PetitLyrics), then line-synced (Musixmatch, LRCLIB, PetitLyrics),
@@ -140,7 +162,7 @@ actor LyricsService {
     /// so going back to automatic searches everywhere again.
     func lyrics(title: String, artist: String, album: String?, duration: Double, cacheKey: String,
                 saveTo lrcFile: URL? = nil, only: LyricsSource? = nil,
-                onPending: @escaping @MainActor ([LyricsSource]) -> Void = { _ in }) async -> Lyrics? {
+                onProgress: @escaping @MainActor ([LyricsSource: LyricsSourceStatus]) -> Void = { _ in }) async -> Lyrics? {
         let file = directory.appendingPathComponent(MD5.hex(cacheKey) + ".json")
         if only == nil, let data = try? Data(contentsOf: file), let stored = try? JSONDecoder().decode(Stored.self, from: data) {
             // Misses are retried after a few days in case someone has added the song since.
@@ -151,8 +173,8 @@ actor LyricsService {
         guard AppSettings.lyricsLookupEnabled else { return .notFound }
 
         let asked = only.map { [$0] } ?? LyricsSource.allCases
-        var pending = asked
-        await onPending(pending)
+        var progress = Dictionary(uniqueKeysWithValues: asked.map { ($0, LyricsSourceStatus.checking) })
+        await onProgress(progress)
         var outcomes: [LyricsSource: Outcome] = [:]
         await withTaskGroup(of: (LyricsSource, Outcome).self) { group in
             for source in asked {
@@ -162,8 +184,12 @@ actor LyricsService {
             }
             for await (source, outcome) in group {
                 outcomes[source] = outcome
-                pending.removeAll { $0 == source }
-                await onPending(pending)
+                switch outcome {
+                case .found: progress[source] = .found
+                case .none: progress[source] = .nothing
+                case .failed: progress[source] = .failed
+                }
+                await onProgress(progress)
             }
         }
 
@@ -232,59 +258,66 @@ actor LyricsService {
 
     // MARK: Romanization
 
-    private struct StoredRomanization: Codable {
-        var lines: [String: String]
-        var fetched: Date
-    }
-
     private func romanizationFile(_ cacheKey: String) -> URL {
-        // "-romaji3": saved since UtaTime was added (and fixed), so songs looked up before get UtaTime too.
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji3.json")
+        // "-romaji4": saved since UtaTime was added (and fixed), so songs looked up before get UtaTime too.
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji4.json")
     }
 
-    private func rememberRomanized(_ lines: [String: String], for cacheKey: String) {
-        if let data = try? JSONEncoder().encode(StoredRomanization(lines: lines, fetched: Date())) {
-            try? data.write(to: romanizationFile(cacheKey), options: .atomic)
-        }
-    }
+    /// Lookups under way, by song, so two at once for the same song share one.
+    private var romajiLookups: [String: Task<HumanRomaji, Never>] = [:]
 
     /// Romaji written by people, by line (`Musixmatch.key`), for a song's lyrics: Musixmatch's,
-    /// with UtaTime's for the lines Musixmatch doesn't have. Looked up once; a song neither has is
-    /// asked again after a week.
+    /// with UtaTime's for the lines Musixmatch doesn't have. Looked up once and kept (Search
+    /// Lyrics Again looks again); only a lookup that couldn't reach a site is tried again.
     func romanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double,
-                   lines: [String]) async -> [String: String] {
-        // Its own task, so leaving or refreshing the lyrics doesn't cancel the lookup halfway
-        // (the result is saved either way, ready next time).
-        await Task.detached(priority: .utility) {
-            await self.lookUpRomanized(cacheKey: cacheKey, title: title, artist: artist, album: album,
-                                       duration: duration, lines: lines)
-        }.value
+                   lines: [String]) async -> HumanRomaji {
+        if let data = try? Data(contentsOf: romanizationFile(cacheKey)),
+           let stored = try? JSONDecoder().decode(HumanRomaji.self, from: data) {
+            return stored
+        }
+        guard AppSettings.lyricsLookupEnabled else { return HumanRomaji() }
+        if let running = romajiLookups[cacheKey] { return await running.value }
+        // Its own task, so leaving or refreshing the lyrics doesn't cancel the lookup halfway.
+        let lookup = Task.detached(priority: .utility) {
+            await Self.lookUpRomanized(title: title, artist: artist, album: album, duration: duration, lines: lines)
+        }
+        romajiLookups[cacheKey] = lookup
+        let (result, complete) = await lookup.value
+        romajiLookups[cacheKey] = nil
+        if complete, let data = try? JSONEncoder().encode(result) {
+            try? data.write(to: romanizationFile(cacheKey), options: .atomic)
+        }
+        return result
     }
 
-    private func lookUpRomanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double,
-                                 lines: [String]) async -> [String: String] {
-        if let data = try? Data(contentsOf: romanizationFile(cacheKey)),
-           let stored = try? JSONDecoder().decode(StoredRomanization.self, from: data),
-           !stored.lines.isEmpty || Date().timeIntervalSince(stored.fetched) < 7 * 86_400 {
-            return stored.lines
-        }
-        guard AppSettings.lyricsLookupEnabled else { return [:] }
+    /// The romaji, and whether every site answered (so it can be kept).
+    private static func lookUpRomanized(title: String, artist: String, album: String?, duration: Double,
+                                        lines: [String]) async -> (HumanRomaji, Bool) {
+        var result = HumanRomaji()
+        var complete = true
         do {
-            let result = try await Musixmatch.shared.fetch(title: title, artist: artist, album: album, duration: duration)
-            var found = result?.romanized ?? [:]
-            let keys = lines.map(Musixmatch.key).filter { !$0.isEmpty && !$0.allSatisfy(\.isASCII) }
-            if keys.contains(where: { found[$0] == nil }) {
-                let utaTime = await UtaTime.romanized(title: title, artist: artist, lines: lines)
-                found.merge(utaTime) { musixmatch, _ in musixmatch }
-            }
-            rememberRomanized(found, for: cacheKey)
-            return found
+            let found = try await Musixmatch.shared.fetch(title: title, artist: artist, album: album, duration: duration)
+            result.lines = found?.romanized ?? [:]
+            result.fromMusixmatch = !result.lines.isEmpty
         } catch {
             Diagnostics.shared.log("Lyrics: Musixmatch romaji failed for \(artist) – \(title): \(error.localizedDescription)",
                                    category: "lyrics")
-            // UtaTime on its own, not saved, so Musixmatch is asked again next time.
-            return await UtaTime.romanized(title: title, artist: artist, lines: lines)
+            complete = false
         }
+        let japanese = lines.filter(Romaji.containsJapanese).map(Musixmatch.key).filter { !$0.isEmpty }
+        if japanese.contains(where: { result.lines[$0] == nil }) {
+            switch await UtaTime.romanized(title: title, artist: artist, lines: lines) {
+            case let .found(utaTime):
+                result.lines.merge(utaTime) { musixmatch, _ in musixmatch }
+                result.utaTime = .found
+            case .notFound:
+                result.utaTime = .notFound
+            case .unreachable:
+                result.utaTime = .unreachable
+                complete = false
+            }
+        }
+        return (result, complete)
     }
 
     private func remember(_ entry: Entry?, in file: URL) {

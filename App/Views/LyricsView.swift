@@ -12,8 +12,10 @@ struct LyricsView: View {
     @ObservedObject private var preferences = LyricsPreferences.shared
     @State private var lyrics: Lyrics?
     @State private var isLoading = true
-    /// The online sources still being asked, for the loading status.
-    @State private var checking: [LyricsSource] = []
+    /// How each online source's lookup stands, for the loading screen.
+    @State private var progress: [LyricsSource: LyricsSourceStatus] = [:]
+    /// Where the romaji written by people stands, for the line under the lyrics.
+    @State private var romajiNote: String?
     /// Where the lyrics on screen were fetched from (nil for files you added).
     @State private var fetchedFrom: String?
     /// Where each line sits in the lyrics column (before scrolling), to bring the current one into place.
@@ -40,15 +42,7 @@ struct LyricsView: View {
     var body: some View {
         Group {
             if isLoading {
-                VStack(spacing: 12) {
-                    ProgressView().tint(.white)
-                    if !checking.isEmpty {
-                        Text("Checking " + checking.spoken + "\u{2026}")
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.6))
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                loadingSteps
             } else {
                 switch lyrics {
                 case let .synced(lines):
@@ -93,20 +87,59 @@ struct LyricsView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if !isLoading, let fetchedFrom {
+            if !isLoading, fetchedFrom != nil || romajiNote != nil {
                 let shift = preferences.offset(for: track.id)
-                Text("Lyrics from \(fetchedFrom)" + (shift == 0 ? "" : String(format: " · %+.1f s", shift)))
+                let from = fetchedFrom.map { "Lyrics from \($0)" + (shift == 0 ? "" : String(format: " · %+.1f s", shift)) }
+                Text([from, romajiNote].compactMap { $0 }.joined(separator: "\n"))
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.4))
+                    .multilineTextAlignment(.center)
                     .padding(.bottom, 6)
             }
         }
         .task(id: "\(track.id)#\(router.lyricsRevision)") { await load() }
     }
 
+    /// The sources in the order their lyrics are preferred, each with how its lookup stands.
+    private var loadingSteps: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Looking for lyrics").font(.headline).foregroundStyle(.white.opacity(0.8))
+            ForEach(LyricsSource.allCases.filter { progress[$0] != nil }, id: \.self) { source in
+                HStack(spacing: 10) {
+                    Group {
+                        switch progress[source] {
+                        case .found: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        case .nothing: Image(systemName: "minus.circle").foregroundStyle(.white.opacity(0.4))
+                        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        default: ProgressView().tint(.white).controlSize(.small)
+                        }
+                    }
+                    .frame(width: 22)
+                    Text(source.rawValue).foregroundStyle(.white.opacity(0.85))
+                    Spacer(minLength: 12)
+                    Text(statusText(progress[source])).font(.caption).foregroundStyle(.white.opacity(0.5))
+                }
+            }
+        }
+        .font(.subheadline)
+        .frame(width: 250)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeOut(duration: 0.2), value: progress)
+    }
+
+    private func statusText(_ status: LyricsSourceStatus?) -> String {
+        switch status {
+        case .found: "Found"
+        case .nothing: "Not there"
+        case .failed: "Couldn't reach"
+        default: "Checking\u{2026}"
+        }
+    }
+
     private func load() async {
         isLoading = true
-        checking = []
+        progress = [:]
+        romajiNote = nil
         let file = LibraryStore.lyricsURL(for: track)
         if let local = await Task.detached(priority: .userInitiated, operation: { LyricsService.localLyrics(at: file) }).value {
             lyrics = local
@@ -114,12 +147,14 @@ struct LyricsView: View {
             lyrics = await LyricsService.shared.lyrics(title: track.title, artist: track.artist, album: albumTitle,
                                                        duration: track.duration, cacheKey: track.id, saveTo: file,
                                                        only: preferences.source(for: track.id),
-                                                       onPending: { checking = $0 })
+                                                       onProgress: { progress = $0 })
         }
         fetchedFrom = await Task.detached { LyricsService.fetchedSource(of: file) }.value
         let loaded = lyrics
         romaji = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: [:]) }.value
         romajiVersion += 1
+        // The lyrics show now, with the automatic romaji; romaji written by people replaces it when it arrives.
+        isLoading = false
         // Romaji written by people (Musixmatch's, or UtaTime's), when the song has it, replaces the automatic
         // romaji line by line; it's fetched after the lyrics are on screen.
         if Self.isJapanese(loaded) {
@@ -129,15 +164,17 @@ struct LyricsView: View {
             case let .plain(lines): lineTexts = lines
             default: lineTexts = []
             }
+            romajiNote = "Romaji: checking Musixmatch and UtaTime\u{2026}"
             let human = await LyricsService.shared.romanized(cacheKey: track.id, title: track.title, artist: track.artist,
                                                              album: albumTitle, duration: track.duration, lines: lineTexts)
-            if !human.isEmpty {
-                romaji = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: human) }.value
+            guard !Task.isCancelled else { return }
+            romajiNote = Self.note(for: human)
+            if !human.lines.isEmpty {
+                let lines = human.lines
+                romaji = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: lines) }.value
                 romajiVersion += 1
             }
         }
-        checking = []
-        isLoading = false
         router.lyricsLoaded()
     }
 
@@ -150,6 +187,24 @@ struct LyricsView: View {
     }
 
     /// Each line's romaji: Musixmatch's (written by people) when it has that line, otherwise made here.
+    /// Where the romaji came from, and whether UtaTime was checked.
+    private static func note(for human: HumanRomaji) -> String {
+        let utaTime: String? = switch human.utaTime {
+        case .notNeeded: nil
+        case .found: "UtaTime ✓"
+        case .notFound: "not on UtaTime"
+        case .unreachable: "couldn't reach UtaTime"
+        }
+        if human.fromMusixmatch {
+            return "Romaji from Musixmatch" + (human.utaTime == .found ? " + UtaTime" : utaTime.map { " · \($0)" } ?? "")
+        }
+        switch human.utaTime {
+        case .found: return "Romaji from UtaTime"
+        case .notNeeded: return "Romaji: automatic"
+        default: return "Romaji: automatic · \(utaTime ?? "")"
+        }
+    }
+
     nonisolated private static func romanize(_ lyrics: Lyrics?, human: [String: String]) -> [Int: [Romaji.Piece]] {
         var result: [Int: [Romaji.Piece]] = [:]
         func pieces(_ text: String) -> [Romaji.Piece]? {

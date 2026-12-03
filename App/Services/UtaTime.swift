@@ -8,18 +8,35 @@ enum UtaTime {
     private static let base = "https://www.utatime.com"
     private static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
-    /// Romaji by line (`Musixmatch.key` of the Japanese line), or empty when the song isn't found.
-    /// `lines` are the song's own lyrics, used to make sure a search result is this song.
-    static func romanized(title: String, artist: String, lines: [String]) async -> [String: String] {
+    enum Outcome {
+        /// Romaji by line (`Musixmatch.key` of the Japanese line).
+        case found([String: String])
+        case notFound
+        /// Offline, timed out or blocked.
+        case unreachable
+    }
+
+    private struct Unreachable: Error {}
+
+    /// `lines` are the song's own lyrics, used to make sure a page found is this song.
+    static func romanized(title: String, artist: String, lines: [String]) async -> Outcome {
+        do {
+            return try await find(title: title, artist: artist, lines: lines).map(Outcome.found) ?? .notFound
+        } catch {
+            return .unreachable
+        }
+    }
+
+    private static func find(title: String, artist: String, lines: [String]) async throws -> [String: String]? {
         let songKeys = Set(lines.map(Musixmatch.key).filter { !$0.isEmpty })
-        guard !songKeys.isEmpty else { return [:] }
+        guard !songKeys.isEmpty else { return nil }
         var tried = Set<String>()
         // The song is found on the artist's page. (The site's search is run by script, not a page.)
-        let finders: [() async -> [String]] = [{ await fromArtistPage(title: title, artist: artist) }]
+        let finders: [() async throws -> [String]] = [{ try await fromArtistPage(title: title, artist: artist) }]
         for find in finders {
-            let paths = await find().filter { tried.insert($0).inserted }
+            let paths = try await find().filter { tried.insert($0).inserted }
             for path in paths.prefix(5) {
-                guard let japanese = await lyricLines(at: base + path, romaji: false) else { continue }
+                guard let japanese = try await lyricLines(at: base + path, romaji: false) else { continue }
                 let keys = japanese.map(Musixmatch.key).filter { !$0.isEmpty }
                 guard !keys.isEmpty else { continue }
                 let overlap = Double(keys.filter(songKeys.contains).count) / Double(keys.count)
@@ -27,13 +44,13 @@ enum UtaTime {
                     log("\(path) isn't this song (\(Int(overlap * 100))% of lines match)")
                     continue
                 }
-                guard let latin = await lyricLines(at: base + "/global" + path, romaji: true) else {
+                guard let latin = try await lyricLines(at: base + "/global" + path, romaji: true) else {
                     log("no romaji page for \(path)")
-                    return [:]
+                    return nil
                 }
                 guard latin.count == japanese.count else {
                     log("\(path): \(japanese.count) Japanese lines but \(latin.count) romaji lines")
-                    return [:]
+                    return nil
                 }
                 var result: [String: String] = [:]
                 for (index, (ja, ro)) in zip(japanese, latin).enumerated() {
@@ -53,14 +70,14 @@ enum UtaTime {
             }
         }
         log("not found: \(artist) – \(title)")
-        return [:]
+        return nil
     }
 
     // MARK: Pages
 
     /// Song page paths for this title from the artist's page, whose address is guessed from the
     /// artist's name in romaji (ヨルシカ → /lyrics/yorushika/), in both name orders.
-    private static func fromArtistPage(title: String, artist: String) async -> [String] {
+    private static func fromArtistPage(title: String, artist: String) async throws -> [String] {
         var names: [String] = []
         if artist.allSatisfy(\.isASCII) { names.append(artist) }
         if let romaji = Romaji.of(artist) { names.append(romaji) }
@@ -74,7 +91,7 @@ enum UtaTime {
         let wanted = Musixmatch.key(title)
         guard !wanted.isEmpty else { return [] }
         for slug in slugs {
-            guard let html = await page(URL(string: base + "/lyrics/\(slug)/")!, quietly: true) else { continue }
+            guard let html = try await page(URL(string: base + "/lyrics/\(slug)/")!) else { continue }
             // Each song is a link to /lyrics/<slug>/<song>/ whose text includes its title.
             let pattern = #"<a[^>]+href=["'](?:https?://www\.utatime\.com)?(/lyrics/"# + NSRegularExpression.escapedPattern(for: slug)
                 + #"/[^/"']+/)["'][^>]*>(.*?)</a>"#
@@ -97,8 +114,8 @@ enum UtaTime {
     /// run of text in its structured data (lines joined by spaces); the lines are the longest run
     /// of the page's visible lines that follow that text in order, so the page's layout doesn't
     /// matter.
-    private static func lyricLines(at address: String, romaji: Bool) async -> [String]? {
-        guard let url = URL(string: address), let html = await page(url) else { return nil }
+    private static func lyricLines(at address: String, romaji: Bool) async throws -> [String]? {
+        guard let url = URL(string: address), let html = try await page(url) else { return nil }
         // The romaji page also carries the Japanese; only the text in the wanted script counts.
         let texts = structuredLyrics(in: html).filter { Romaji.containsJapanese($0) != romaji }
             .map(Musixmatch.key).filter { $0.count >= 10 }
@@ -173,22 +190,25 @@ enum UtaTime {
         return found
     }
 
-    private static func page(_ url: URL, quietly: Bool = false) async -> String? {
-        var request = URLRequest(url: url, timeoutInterval: 15)
+    /// The page, or nil when there's no such page (404). Throws when the site can't be reached.
+    private static func page(_ url: URL) async throws -> String? {
+        var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("ja,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        let data: Data, response: URLResponse
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200 else {
-                if !quietly || status != 404 { log("\(url.path) → HTTP \(status)") }
-                return nil
-            }
-            return String(decoding: data, as: UTF8.self)
+            (data, response) = try await URLSession.shared.data(for: request)
         } catch {
             log("\(url.path) failed: \(error.localizedDescription)")
-            return nil
+            throw Unreachable()
         }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 404 { return nil }
+        guard status == 200 else {
+            log("\(url.path) → HTTP \(status)")
+            throw Unreachable()
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     // MARK: HTML
