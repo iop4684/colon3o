@@ -242,11 +242,11 @@ actor LyricsService {
             case .musixmatch:
                 guard let result = try await Musixmatch.shared.fetch(title: title, artist: artist, album: album, duration: duration)
                 else {
-                    rememberRomanized([:], for: cacheKey)
+                    musixmatchRomaji[cacheKey] = [:]
                     return .none
                 }
-                // Its romanization is kept whichever source's lyrics are shown (matched by line).
-                rememberRomanized(result.romanized, for: cacheKey)
+                // Its romanization is used whichever source's lyrics are shown (matched by line).
+                musixmatchRomaji[cacheKey] = result.romanized
                 return .found(result.lyrics, lrc: result.lrc, entry: nil)
             }
         } catch {
@@ -264,7 +264,9 @@ actor LyricsService {
     }
 
     /// Lookups under way, by song, so two at once for the same song share one.
-    private var romajiLookups: [String: Task<HumanRomaji, Never>] = [:]
+    private var romajiLookups: [String: Task<(HumanRomaji, Bool), Never>] = [:]
+    /// Musixmatch's romaji from fetching the lyrics just now, so it isn't asked twice.
+    private var musixmatchRomaji: [String: [String: String]] = [:]
 
     /// Romaji written by people, by line (`Musixmatch.key`), for a song's lyrics: Musixmatch's,
     /// with UtaTime's for the lines Musixmatch doesn't have. Looked up once and kept (Search
@@ -276,10 +278,12 @@ actor LyricsService {
             return stored
         }
         guard AppSettings.lyricsLookupEnabled else { return HumanRomaji() }
-        if let running = romajiLookups[cacheKey] { return await running.value }
+        if let running = romajiLookups[cacheKey] { return await running.value.0 }
+        let known = musixmatchRomaji.removeValue(forKey: cacheKey)
         // Its own task, so leaving or refreshing the lyrics doesn't cancel the lookup halfway.
         let lookup = Task.detached(priority: .utility) {
-            await Self.lookUpRomanized(title: title, artist: artist, album: album, duration: duration, lines: lines)
+            await Self.lookUpRomanized(title: title, artist: artist, album: album, duration: duration, lines: lines,
+                                       musixmatch: known)
         }
         romajiLookups[cacheKey] = lookup
         let (result, complete) = await lookup.value
@@ -292,10 +296,13 @@ actor LyricsService {
 
     /// The romaji, and whether every site answered (so it can be kept).
     private static func lookUpRomanized(title: String, artist: String, album: String?, duration: Double,
-                                        lines: [String]) async -> (HumanRomaji, Bool) {
+                                        lines: [String], musixmatch known: [String: String]?) async -> (HumanRomaji, Bool) {
         var result = HumanRomaji()
         var complete = true
-        do {
+        if let known {
+            result.lines = known
+            result.fromMusixmatch = !known.isEmpty
+        } else { do {
             let found = try await Musixmatch.shared.fetch(title: title, artist: artist, album: album, duration: duration)
             result.lines = found?.romanized ?? [:]
             result.fromMusixmatch = !result.lines.isEmpty
@@ -303,7 +310,7 @@ actor LyricsService {
             Diagnostics.shared.log("Lyrics: Musixmatch romaji failed for \(artist) – \(title): \(error.localizedDescription)",
                                    category: "lyrics")
             complete = false
-        }
+        } }
         let japanese = lines.filter(Romaji.containsJapanese).map(Musixmatch.key).filter { !$0.isEmpty }
         if japanese.contains(where: { result.lines[$0] == nil }) {
             switch await UtaTime.romanized(title: title, artist: artist, lines: lines) {
