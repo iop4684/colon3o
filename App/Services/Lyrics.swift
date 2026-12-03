@@ -253,6 +253,16 @@ actor LyricsService {
     /// asked again after a week.
     func romanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double,
                    lines: [String]) async -> [String: String] {
+        // Its own task, so leaving or refreshing the lyrics doesn't cancel the lookup halfway
+        // (the result is saved either way, ready next time).
+        await Task.detached(priority: .utility) {
+            await self.lookUpRomanized(cacheKey: cacheKey, title: title, artist: artist, album: album,
+                                       duration: duration, lines: lines)
+        }.value
+    }
+
+    private func lookUpRomanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double,
+                                 lines: [String]) async -> [String: String] {
         if let data = try? Data(contentsOf: romanizationFile(cacheKey)),
            let stored = try? JSONDecoder().decode(StoredRomanization.self, from: data),
            !stored.lines.isEmpty || Date().timeIntervalSince(stored.fetched) < 7 * 86_400 {
