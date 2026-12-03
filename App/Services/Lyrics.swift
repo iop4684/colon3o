@@ -238,7 +238,8 @@ actor LyricsService {
     }
 
     private func romanizationFile(_ cacheKey: String) -> URL {
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji.json")
+        // "-romaji2": saved since UtaTime was added, so songs looked up before get UtaTime too.
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji2.json")
     }
 
     private func rememberRomanized(_ lines: [String: String], for cacheKey: String) {
@@ -247,9 +248,11 @@ actor LyricsService {
         }
     }
 
-    /// Romaji written by people (Musixmatch's), by line (`Musixmatch.key`), for a song's lyrics.
-    /// Looked up once; a song Musixmatch doesn't romanize is asked again after a week.
-    func romanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double) async -> [String: String] {
+    /// Romaji written by people, by line (`Musixmatch.key`), for a song's lyrics: Musixmatch's,
+    /// with UtaTime's for the lines Musixmatch doesn't have. Looked up once; a song neither has is
+    /// asked again after a week.
+    func romanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double,
+                   lines: [String]) async -> [String: String] {
         if let data = try? Data(contentsOf: romanizationFile(cacheKey)),
            let stored = try? JSONDecoder().decode(StoredRomanization.self, from: data),
            !stored.lines.isEmpty || Date().timeIntervalSince(stored.fetched) < 7 * 86_400 {
@@ -258,13 +261,19 @@ actor LyricsService {
         guard AppSettings.lyricsLookupEnabled else { return [:] }
         do {
             let result = try await Musixmatch.shared.fetch(title: title, artist: artist, album: album, duration: duration)
-            let lines = result?.romanized ?? [:]
-            rememberRomanized(lines, for: cacheKey)
-            return lines
+            var found = result?.romanized ?? [:]
+            let keys = lines.map(Musixmatch.key).filter { !$0.isEmpty && !$0.allSatisfy(\.isASCII) }
+            if keys.contains(where: { found[$0] == nil }) {
+                let utaTime = await UtaTime.romanized(title: title, artist: artist, lines: lines)
+                found.merge(utaTime) { musixmatch, _ in musixmatch }
+            }
+            rememberRomanized(found, for: cacheKey)
+            return found
         } catch {
             Diagnostics.shared.log("Lyrics: Musixmatch romaji failed for \(artist) – \(title): \(error.localizedDescription)",
                                    category: "lyrics")
-            return [:]
+            // UtaTime on its own, not saved, so Musixmatch is asked again next time.
+            return await UtaTime.romanized(title: title, artist: artist, lines: lines)
         }
     }
 

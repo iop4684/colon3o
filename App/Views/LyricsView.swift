@@ -120,11 +120,17 @@ struct LyricsView: View {
         let loaded = lyrics
         romaji = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: [:]) }.value
         romajiVersion += 1
-        // Romaji written by people (Musixmatch's), when the song has it, replaces the automatic
+        // Romaji written by people (Musixmatch's, or UtaTime's), when the song has it, replaces the automatic
         // romaji line by line; it's fetched after the lyrics are on screen.
         if Self.isJapanese(loaded) {
+            let lineTexts: [String]
+            switch loaded {
+            case let .synced(lines): lineTexts = lines.map(\.text)
+            case let .plain(lines): lineTexts = lines
+            default: lineTexts = []
+            }
             let human = await LyricsService.shared.romanized(cacheKey: track.id, title: track.title, artist: track.artist,
-                                                             album: albumTitle, duration: track.duration)
+                                                             album: albumTitle, duration: track.duration, lines: lineTexts)
             if !human.isEmpty {
                 romaji = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: human) }.value
                 romajiVersion += 1
