@@ -538,17 +538,16 @@ private struct LyricRow: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             content
-                // No per-line blur: each one is an extra offscreen render, redone on every frame the
-                // lines move. Lines further from the current one just fade a little more.
-                .foregroundStyle(.white.opacity(isActive ? 1 : (browsing ? 0.45 : max(0.32 - Double(max(distance - 2, 0)) * 0.03, 0.2))))
             if let translation {
-                // Readable before its line comes up, not dimmed with it.
-                Text(translation).font(LyricsFont.translation)
-                    .foregroundStyle(.white.opacity(isActive ? 0.85 : 0.6))
+                // Dimmed with its line, like the romaji.
+                Text(translation).font(LyricsFont.translation).opacity(0.7)
             }
         }
             // Full height whatever the column's size, so long lines wrap instead of being cut off.
             .fixedSize(horizontal: false, vertical: true)
+            // No per-line blur: each one is an extra offscreen render, redone on every frame the
+            // lines move. Lines further from the current one just fade a little more.
+            .foregroundStyle(.white.opacity(isActive ? 1 : (browsing ? 0.45 : max(0.32 - Double(max(distance - 2, 0)) * 0.03, 0.2))))
             .scaleEffect(isActive ? 1 : 0.97, anchor: .leading)
             .animation(.easeInOut(duration: 0.6), value: isActive)
             .animation(.easeOut(duration: 0.3), value: browsing)
