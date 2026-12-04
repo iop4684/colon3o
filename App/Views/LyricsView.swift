@@ -35,6 +35,8 @@ struct LyricsView: View {
     @State private var romajiVersion = 0
     /// UtaTime's English translation, by line id (synced) or line number (plain).
     @State private var translations: [Int: String] = [:]
+    /// Lines that go on into the next within one translated line, kept close together.
+    @State private var continuing: Set<Int> = []
     @AppStorage(LyricsView.translationKey) private var showTranslation = true
     @AppStorage(LyricsView.romajiKey) private var showRomaji = true
     @AppStorage(PerformanceTest.noFadeKey) private var noFade = false
@@ -145,6 +147,7 @@ struct LyricsView: View {
         progress = [:]
         romajiNote = nil
         translations = [:]
+        continuing = []
         let file = LibraryStore.lyricsURL(for: track)
         if let local = await Task.detached(priority: .userInitiated, operation: { LyricsService.localLyrics(at: file) }).value {
             lyrics = local
@@ -175,6 +178,7 @@ struct LyricsView: View {
             guard !Task.isCancelled else { return }
             romajiNote = Self.note(for: human)
             translations = Self.translations(loaded, from: human.translation)
+            continuing = translations.isEmpty ? [] : Self.continuing(loaded, from: human.continues)
             if !human.lines.isEmpty {
                 let lines = human.lines
                 romaji = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: lines) }.value
@@ -205,6 +209,14 @@ struct LyricsView: View {
         default: break
         }
         return result
+    }
+
+    private static func continuing(_ lyrics: Lyrics?, from keys: Set<String>) -> Set<Int> {
+        switch lyrics {
+        case let .synced(lines): Set(lines.filter { keys.contains(Musixmatch.key($0.text)) }.map(\.id))
+        case let .plain(lines): Set(lines.indices.filter { keys.contains(Musixmatch.key(lines[$0])) })
+        default: []
+        }
     }
 
     /// Where the romaji came from, and whether UtaTime was checked.
@@ -276,6 +288,7 @@ struct LyricsView: View {
                             romaji: showRomaji ? romaji : [:],
                             romajiVersion: showRomaji ? romajiVersion : -1,
                             translations: showTranslation ? translations : [:],
+                            continuing: showTranslation ? continuing : [],
                             translationsOn: showTranslation,
                             active: active,
                             browsing: browsing,
@@ -362,6 +375,7 @@ struct LyricsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .lyricCopyPopover(text: line, romaji: showRomaji ? romaji[index].map { $0.map(\.text).joined(separator: " ") } : nil)
+                    .padding(.bottom, showTranslation && continuing.contains(index) ? -8 : 0)
                 }
             }
             .padding(.horizontal, 28)
@@ -397,6 +411,7 @@ private struct LyricColumn: View, Equatable {
     let romajiVersion: Int
     /// UtaTime's translation by line id (empty when off); changes with romajiVersion.
     let translations: [Int: String]
+    let continuing: Set<Int>
     let translationsOn: Bool
     let active: Int
     let browsing: Bool
@@ -423,6 +438,7 @@ private struct LyricColumn: View, Equatable {
                 LyricRow(line: line,
                          romaji: romaji[line.id],
                          translation: translations[line.id],
+                         joinsNext: continuing.contains(line.id),
                          isActive: isActive,
                          sweeps: sweeps,
                          distance: active < 0 ? 1 : abs(line.id - active),
@@ -445,6 +461,8 @@ private struct LyricRow: View, Equatable {
     let romaji: [Romaji.Piece]?
     /// Not synced: shown under the line as it is.
     let translation: String?
+    /// Goes on into the next line (one translated line split in two): sits close above it.
+    var joinsNext = false
     let isActive: Bool
     var sweeps = true
     let distance: Int
@@ -455,7 +473,7 @@ private struct LyricRow: View, Equatable {
 
     static func == (a: LyricRow, b: LyricRow) -> Bool {
         a.line.id == b.line.id && a.isActive == b.isActive && a.sweeps == b.sweeps && a.distance == b.distance && a.browsing == b.browsing
-            && a.position == b.position && a.romaji == b.romaji && a.translation == b.translation
+            && a.position == b.position && a.romaji == b.romaji && a.translation == b.translation && a.joinsNext == b.joinsNext
             && a.next == b.next && a.line == b.line
     }
 
@@ -478,6 +496,7 @@ private struct LyricRow: View, Equatable {
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
             .lyricCopyPopover(text: line.text, romaji: romaji.map { $0.map(\.text).joined(separator: " ") })
+            .padding(.bottom, joinsNext ? 10 - LyricColumn.spacing : 0)
     }
 
     @ViewBuilder

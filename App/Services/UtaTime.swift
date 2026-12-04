@@ -12,6 +12,9 @@ enum UtaTime {
     struct Found {
         var romaji: [String: String] = [:]
         var translation: [String: String] = [:]
+        /// Synced lines that go on into the next one within the same UtaTime line (shown close
+        /// together, its translation under the last of them).
+        var continues: Set<String> = []
     }
 
     enum Outcome {
@@ -60,7 +63,7 @@ enum UtaTime {
             let result = align(japanese: japanese, romaji: romaji, translation: english, to: lines)
             log("found \(path): romaji for \(result.matched) of \(result.total) Japanese lines"
                 + (english == nil ? ", no translation" : ", with translation"))
-            return Found(romaji: result.romaji, translation: result.translation)
+            return Found(romaji: result.romaji, translation: result.translation, continues: result.continues)
         }
         log("not found: \(artist) – \(title)")
         return nil
@@ -101,7 +104,8 @@ enum UtaTime {
     /// UtaTime leaves out (an "あぁ" before a line) are allowed and read by this app. Each of
     /// UtaTime's translated lines goes to the synced line where it starts.
     private static func align(japanese: [String], romaji: [String]?, translation: [String]?,
-                              to song: [String]) -> (romaji: [String: String], translation: [String: String], matched: Int, total: Int) {
+                              to song: [String]) -> (romaji: [String: String], translation: [String: String], continues: Set<String>,
+                                                     matched: Int, total: Int) {
         let texts = japanese.map(withoutReadings)
         let keys = texts.map(keyed)
         var stream: [Character] = []
@@ -113,23 +117,28 @@ enum UtaTime {
             place += Array(0..<key.characters.count)
         }
         let words = romaji?.map { $0.split(whereSeparator: \.isWhitespace).map(String.init) } ?? []
-        var pieces: [Int: [Romaji.Piece]?] = [:]
+        func letters(_ text: String) -> Int { text.filter(\.isLetter).count }
 
-        /// Which word of UtaTime line `line` starts at its character `position`.
+        /// Which word of UtaTime line `line` starts at its character `position`: where the romaji
+        /// before it is about as long as this app's reading of the Japanese before it.
         func wordIndex(_ line: Int, at position: Int) -> Int {
             let count = words[line].count, length = keys[line].characters.count
             if position <= 0 { return 0 }
             if position >= length { return count }
-            // When this app finds as many words in the Japanese as the romaji has, cut where they do.
-            if pieces[line] == nil { pieces[line] = Romaji.pieces(texts[line]) }
-            if let found = pieces[line] ?? nil, found.count == count {
-                let offset = keys[line].offsets[position]
-                return found.filter { $0.location < offset }.count
+            let before = String(decoding: Array(texts[line].utf16)[..<keys[line].offsets[position]], as: UTF16.self)
+            let target = letters(Romaji.of(before) ?? "")
+            guard target > 0 else { return Int((Double(position) / Double(length) * Double(count)).rounded()) }
+            var best = 0, bestGap = Int.max, sum = 0
+            for index in 0...count {
+                let gap = abs(sum - target)
+                if gap < bestGap { best = index; bestGap = gap }
+                if index < count { sum += letters(words[line][index]) }
             }
-            return Int((Double(position) / Double(length) * Double(count)).rounded())
+            return best
         }
 
         var romajiResult: [String: String] = [:], translationResult: [String: String] = [:]
+        var continues = Set<String>()
         var matched = 0, total = 0
         var cursor = 0
         for line in song where Romaji.containsJapanese(line) {
@@ -156,9 +165,13 @@ enum UtaTime {
             cursor = end
             matched += 1
             let key = Musixmatch.key(line)
+            // Ends partway through an UtaTime line: the next synced line carries on with it.
+            let endsInside = place[end - 1] + 1 < keys[owner[end - 1]].characters.count
+            if endsInside { continues.insert(key) }
+            // Each UtaTime line's translation goes under the synced line where that line ends.
             if let translation, translationResult[key] == nil {
-                let starting = (owner[start]...owner[end - 1]).filter { $0 != owner[start] || place[start] == 0 }
-                let text = starting.map { translation[$0].trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                let ending = (owner[start]...owner[end - 1]).filter { $0 != owner[end - 1] || !endsInside }
+                let text = ending.map { translation[$0].trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                 if !text.isEmpty { translationResult[key] = text.joined(separator: " ") }
             }
             guard romaji != nil, romajiResult[key] == nil else { continue }
@@ -180,7 +193,7 @@ enum UtaTime {
             }
             if !parts.isEmpty { romajiResult[key] = parts.joined(separator: " ") }
         }
-        return (romajiResult, translationResult, matched, total)
+        return (romajiResult, translationResult, continues, matched, total)
     }
 
     private static func firstIndex(of needle: [Character], in haystack: [Character], from start: Int) -> Int? {

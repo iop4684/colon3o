@@ -58,6 +58,8 @@ struct HumanRomaji: Codable, Equatable {
     var lines: [String: String] = [:]
     /// UtaTime's English translation, by line (`Musixmatch.key`), when it has one.
     var translation: [String: String] = [:]
+    /// Lines that go on into the next one within one of UtaTime's lines (by `Musixmatch.key`).
+    var continues: Set<String> = []
     var fromMusixmatch = false
     var utaTime: UtaTimeCheck = .notNeeded
 }
@@ -262,7 +264,7 @@ actor LyricsService {
 
     private func romanizationFile(_ cacheKey: String) -> URL {
         // "-romaji5": saved since UtaTime was added (and fixed), so songs looked up before get UtaTime too.
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji6.json")
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji7.json")
     }
 
     /// Lookups under way, by song, so two at once for the same song share one.
@@ -320,6 +322,7 @@ actor LyricsService {
             case let .found(utaTime):
                 result.lines.merge(utaTime.romaji) { musixmatch, _ in musixmatch }
                 result.translation = utaTime.translation
+                result.continues = utaTime.continues
                 result.utaTime = .found
             case .notFound:
                 result.utaTime = .notFound
