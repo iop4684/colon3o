@@ -8,14 +8,19 @@ enum UtaTime {
     private static let base = "https://www.utatime.com"
     private static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
-    /// By `Musixmatch.key` of the synced line.
     struct Found {
+        /// By `Musixmatch.key` of the synced line.
         var romaji: [String: String] = [:]
+        /// By `UtaTime.lineID` (line number and text), since a repeated line can have a
+        /// different translation each time.
         var translation: [String: String] = [:]
-        /// Synced lines that go on into the next one within the same UtaTime line (shown close
-        /// together, its translation under the last of them).
+        /// Synced lines (`lineID`) that go on into the next one within the same UtaTime line;
+        /// they're shown merged into one, with the translation under it.
         var continues: Set<String> = []
     }
+
+    /// A synced line by its number and text, so a stale entry (the lyrics changed) never matches.
+    static func lineID(_ index: Int, _ text: String) -> String { "\(index)|\(Musixmatch.key(text))" }
 
     enum Outcome {
         case found(Found)
@@ -141,7 +146,7 @@ enum UtaTime {
         var continues = Set<String>()
         var matched = 0, total = 0
         var cursor = 0
-        for line in song where Romaji.containsJapanese(line) {
+        for (lineIndex, line) in song.enumerated() where Romaji.containsJapanese(line) {
             let clean = withoutReadings(line)
             let needle = keyed(clean)
             guard !needle.characters.isEmpty else { continue }
@@ -165,14 +170,15 @@ enum UtaTime {
             cursor = end
             matched += 1
             let key = Musixmatch.key(line)
+            let id = lineID(lineIndex, line)
             // Ends partway through an UtaTime line: the next synced line carries on with it.
             let endsInside = place[end - 1] + 1 < keys[owner[end - 1]].characters.count
-            if endsInside { continues.insert(key) }
+            if endsInside { continues.insert(id) }
             // Each UtaTime line's translation goes under the synced line where that line ends.
-            if let translation, translationResult[key] == nil {
+            if let translation {
                 let ending = (owner[start]...owner[end - 1]).filter { $0 != owner[end - 1] || !endsInside }
                 let text = ending.map { translation[$0].trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                if !text.isEmpty { translationResult[key] = text.joined(separator: " ") }
+                if !text.isEmpty { translationResult[id] = text.joined(separator: " ") }
             }
             guard romaji != nil, romajiResult[key] == nil else { continue }
             var parts: [String] = []

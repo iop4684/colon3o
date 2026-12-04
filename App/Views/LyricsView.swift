@@ -35,8 +35,10 @@ struct LyricsView: View {
     @State private var romajiVersion = 0
     /// UtaTime's English translation, by line id (synced) or line number (plain).
     @State private var translations: [Int: String] = [:]
-    /// Lines that go on into the next within one translated line, kept close together.
-    @State private var continuing: Set<Int> = []
+    /// The lyrics as fetched, before lines sharing one translated line are merged.
+    @State private var fetched: Lyrics?
+    /// Romaji and translation written by people, once looked up.
+    @State private var human: HumanRomaji?
     @AppStorage(LyricsView.translationKey) private var showTranslation = true
     @AppStorage(LyricsView.romajiKey) private var showRomaji = true
     @AppStorage(PerformanceTest.noFadeKey) private var noFade = false
@@ -104,6 +106,7 @@ struct LyricsView: View {
             }
         }
         .task(id: "\(track.id)#\(router.lyricsRevision)") { await load() }
+        .onChange(of: showTranslation) { _, _ in Task { await showHuman() } }
     }
 
     /// The sources in the order their lyrics are preferred, each with how its lookup stands.
@@ -147,7 +150,7 @@ struct LyricsView: View {
         progress = [:]
         romajiNote = nil
         translations = [:]
-        continuing = []
+        human = nil
         let file = LibraryStore.lyricsURL(for: track)
         if let local = await Task.detached(priority: .userInitiated, operation: { LyricsService.localLyrics(at: file) }).value {
             lyrics = local
@@ -158,6 +161,7 @@ struct LyricsView: View {
                                                        onProgress: { progress = $0 })
         }
         fetchedFrom = await Task.detached { LyricsService.fetchedSource(of: file) }.value
+        fetched = lyrics
         let loaded = lyrics
         romaji = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: [:]) }.value
         romajiVersion += 1
@@ -177,15 +181,83 @@ struct LyricsView: View {
                                                              album: albumTitle, duration: track.duration, lines: lineTexts)
             guard !Task.isCancelled else { return }
             romajiNote = Self.note(for: human)
-            translations = Self.translations(loaded, from: human.translation)
-            continuing = translations.isEmpty ? [] : Self.continuing(loaded, from: human.continues)
-            if !human.lines.isEmpty {
-                let lines = human.lines
-                romaji = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: lines) }.value
-            }
-            romajiVersion += 1
+            self.human = human
+            await showHuman()
         }
         router.lyricsLoaded()
+    }
+
+    /// Puts the romaji and translation written by people on screen. With a translation shown,
+    /// lines that split one of UtaTime's lines are merged back into one, so each block has its
+    /// Japanese, romaji for all of it, then its translation.
+    private func showHuman() async {
+        guard let fetched, let human else { return }
+        let merge = showTranslation && !human.translation.isEmpty
+        let shown = merge ? Self.merged(fetched, human: human) : (fetched, Self.translations(fetched, from: human.translation), [:])
+        lyrics = shown.0
+        translations = showTranslation ? shown.1 : [:]
+        let lines = human.lines.merging(shown.2) { written, _ in written }
+        let result = shown.0
+        romaji = await Task.detached(priority: .userInitiated) { Self.romanize(result, human: lines) }.value
+        romajiVersion += 1
+    }
+
+    /// The lyrics with each run of lines that split one of UtaTime's lines merged into one line
+    /// (its words and timing kept), the translation by merged line, and romaji for the merged lines.
+    private static func merged(_ lyrics: Lyrics, human: HumanRomaji) -> (Lyrics, [Int: String], [String: String]) {
+        let texts: [String]
+        switch lyrics {
+        case let .synced(lines): texts = lines.map(\.text)
+        case let .plain(lines): texts = lines
+        default: return (lyrics, [:], [:])
+        }
+        // Runs of line numbers: a line joins the next when it goes on into it.
+        var groups: [[Int]] = []
+        var run: [Int] = []
+        for index in texts.indices {
+            run.append(index)
+            if !human.continues.contains(UtaTime.lineID(index, texts[index])) || index == texts.count - 1 {
+                groups.append(run)
+                run = []
+            }
+        }
+        var translations: [Int: String] = [:]
+        var romaji: [String: String] = [:]
+        var mergedTexts: [String] = []
+        for (newIndex, group) in groups.enumerated() {
+            let text = group.map { texts[$0] }.joined(separator: " ")
+            mergedTexts.append(text)
+            if let last = group.last, let translation = human.translation[UtaTime.lineID(last, texts[last])] {
+                translations[newIndex] = translation
+            }
+            if group.count > 1 {
+                let parts = group.compactMap { human.lines[Musixmatch.key(texts[$0])] }
+                if parts.count == group.count { romaji[Musixmatch.key(text)] = parts.joined(separator: " ") }
+            }
+        }
+        switch lyrics {
+        case let .synced(lines):
+            let result = groups.enumerated().map { newIndex, group -> LyricLine in
+                let parts = group.map { lines[$0] }
+                var words: [LyricWord] = []
+                if parts.allSatisfy({ !$0.words.isEmpty }) {
+                    for (index, part) in parts.enumerated() {
+                        var partWords = part.words
+                        // A space between the merged lines.
+                        if index < parts.count - 1, var last = partWords.last, !last.text.hasSuffix(" ") {
+                            last.text += " "
+                            partWords[partWords.count - 1] = last
+                        }
+                        words += partWords
+                    }
+                }
+                return LyricLine(id: newIndex, time: parts[0].time, text: mergedTexts[newIndex],
+                                 words: words, wordsEnd: words.isEmpty ? nil : parts.last?.wordsEnd)
+            }
+            return (.synced(result), translations, romaji)
+        default:
+            return (.plain(mergedTexts), translations, romaji)
+        }
     }
 
     nonisolated private static func isJapanese(_ lyrics: Lyrics?) -> Bool {
@@ -203,20 +275,12 @@ struct LyricsView: View {
         var result: [Int: String] = [:]
         switch lyrics {
         case let .synced(lines):
-            for line in lines { if let text = byKey[Musixmatch.key(line.text)] { result[line.id] = text } }
+            for line in lines { if let text = byKey[UtaTime.lineID(line.id, line.text)] { result[line.id] = text } }
         case let .plain(lines):
-            for (index, line) in lines.enumerated() { if let text = byKey[Musixmatch.key(line)] { result[index] = text } }
+            for (index, line) in lines.enumerated() { if let text = byKey[UtaTime.lineID(index, line)] { result[index] = text } }
         default: break
         }
         return result
-    }
-
-    private static func continuing(_ lyrics: Lyrics?, from keys: Set<String>) -> Set<Int> {
-        switch lyrics {
-        case let .synced(lines): Set(lines.filter { keys.contains(Musixmatch.key($0.text)) }.map(\.id))
-        case let .plain(lines): Set(lines.indices.filter { keys.contains(Musixmatch.key(lines[$0])) })
-        default: []
-        }
     }
 
     /// Where the romaji came from, and whether UtaTime was checked.
@@ -288,7 +352,6 @@ struct LyricsView: View {
                             romaji: showRomaji ? romaji : [:],
                             romajiVersion: showRomaji ? romajiVersion : -1,
                             translations: showTranslation ? translations : [:],
-                            continuing: showTranslation ? continuing : [],
                             translationsOn: showTranslation,
                             active: active,
                             browsing: browsing,
@@ -375,7 +438,6 @@ struct LyricsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .lyricCopyPopover(text: line, romaji: showRomaji ? romaji[index].map { $0.map(\.text).joined(separator: " ") } : nil)
-                    .padding(.bottom, showTranslation && continuing.contains(index) ? -8 : 0)
                 }
             }
             .padding(.horizontal, 28)
@@ -411,7 +473,6 @@ private struct LyricColumn: View, Equatable {
     let romajiVersion: Int
     /// UtaTime's translation by line id (empty when off); changes with romajiVersion.
     let translations: [Int: String]
-    let continuing: Set<Int>
     let translationsOn: Bool
     let active: Int
     let browsing: Bool
@@ -438,7 +499,6 @@ private struct LyricColumn: View, Equatable {
                 LyricRow(line: line,
                          romaji: romaji[line.id],
                          translation: translations[line.id],
-                         joinsNext: continuing.contains(line.id),
                          isActive: isActive,
                          sweeps: sweeps,
                          distance: active < 0 ? 1 : abs(line.id - active),
@@ -461,8 +521,6 @@ private struct LyricRow: View, Equatable {
     let romaji: [Romaji.Piece]?
     /// Not synced: shown under the line as it is.
     let translation: String?
-    /// Goes on into the next line (one translated line split in two): sits close above it.
-    var joinsNext = false
     let isActive: Bool
     var sweeps = true
     let distance: Int
@@ -473,22 +531,24 @@ private struct LyricRow: View, Equatable {
 
     static func == (a: LyricRow, b: LyricRow) -> Bool {
         a.line.id == b.line.id && a.isActive == b.isActive && a.sweeps == b.sweeps && a.distance == b.distance && a.browsing == b.browsing
-            && a.position == b.position && a.romaji == b.romaji && a.translation == b.translation && a.joinsNext == b.joinsNext
+            && a.position == b.position && a.romaji == b.romaji && a.translation == b.translation
             && a.next == b.next && a.line == b.line
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             content
+                // No per-line blur: each one is an extra offscreen render, redone on every frame the
+                // lines move. Lines further from the current one just fade a little more.
+                .foregroundStyle(.white.opacity(isActive ? 1 : (browsing ? 0.45 : max(0.32 - Double(max(distance - 2, 0)) * 0.03, 0.2))))
             if let translation {
-                Text(translation).font(LyricsFont.translation).opacity(0.7)
+                // Readable before its line comes up, not dimmed with it.
+                Text(translation).font(LyricsFont.translation)
+                    .foregroundStyle(.white.opacity(isActive ? 0.85 : 0.6))
             }
         }
             // Full height whatever the column's size, so long lines wrap instead of being cut off.
             .fixedSize(horizontal: false, vertical: true)
-            // No per-line blur: each one is an extra offscreen render, redone on every frame the
-            // lines move. Lines further from the current one just fade a little more.
-            .foregroundStyle(.white.opacity(isActive ? 1 : (browsing ? 0.45 : max(0.32 - Double(max(distance - 2, 0)) * 0.03, 0.2))))
             .scaleEffect(isActive ? 1 : 0.97, anchor: .leading)
             .animation(.easeInOut(duration: 0.6), value: isActive)
             .animation(.easeOut(duration: 0.3), value: browsing)
@@ -496,7 +556,6 @@ private struct LyricRow: View, Equatable {
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
             .lyricCopyPopover(text: line.text, romaji: romaji.map { $0.map(\.text).joined(separator: " ") })
-            .padding(.bottom, joinsNext ? 10 - LyricColumn.spacing : 0)
     }
 
     @ViewBuilder
