@@ -276,7 +276,7 @@ struct PlaybackSettings: View {
             } header: {
                 Text("Autoplay")
             } footer: {
-                Text("Autoplay keeps the music going from your library when the queue ends. With a Last.fm API key (Settings › Last.fm) it favours songs similar to what you played. Recently played songs are skipped.")
+                Text("Autoplay keeps the music going from your library when the queue ends. It favours songs similar to what you played, found through Deezer (no account needed), or through your Last.fm key while Last.fm accepts it. Recently played songs are skipped.")
             }
 
             Section {
@@ -516,8 +516,8 @@ struct LastFMSection: View {
             Text("Last.fm")
         } footer: {
             Text(lastfm.isConnected
-                 ? "Tracks scrobble after half their length or 4 minutes. Offline scrobbles are sent later."
-                 : "Last.fm needs your own API key and shared secret. Create an API account (any name and description), then paste both here. Your password is only used once to get a session.")
+                 ? "Tracks scrobble after half their length or 4 minutes. Offline scrobbles are sent later. Since 1 December 2026, Last.fm only answers API keys of accounts with Last.fm Pro; without it, scrobbles wait here and autoplay uses Deezer."
+                 : "Last.fm needs your own API key and shared secret. Create an API account (any name and description), then paste both here. Your password is only used once to get a session. Since 1 December 2026, keys only work for accounts with Last.fm Pro. Autoplay doesn't need Last.fm.")
         }
     }
 

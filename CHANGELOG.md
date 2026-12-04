@@ -3,6 +3,11 @@
 CI uses the section matching the build's version as the GitHub Release notes and as the
 "What's New" text in Settings › Software Update. Keep the heading format `## X.Y.Z`.
 
+## 1.5.0
+
+### Changed
+- **Autoplay without Last.fm:** since 1 December 2026 Last.fm only answers API keys of accounts with Last.fm Pro. Autoplay now finds similar songs and artists through Deezer, with no account or key, so suggestions and downloads keep working for everyone; a Last.fm key is still used while Last.fm accepts it. When Last.fm refuses a key, Settings › Last.fm says so instead of a vague error.
+
 ## 1.4.0
 
 ### New
