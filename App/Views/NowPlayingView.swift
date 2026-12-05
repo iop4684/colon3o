@@ -22,6 +22,8 @@ struct NowPlayingView: View {
     /// Whether the song has a .lrc next to it, and whose; looked up when the song or its lyrics
     /// change rather than on every redraw.
     @State private var lyricsFile: PlayerMoreMenu.LyricsFile = .none
+    /// Where the shown lyrics came from, from the lyrics view; shown under the scrub bar.
+    @State private var lyricsCredit: String?
     @AppStorage(PerformanceTest.meterKey) private var showMeter = false
     @AppStorage(PerformanceTest.plainBackgroundKey) private var plainBackground = false
 
@@ -44,6 +46,7 @@ struct NowPlayingView: View {
                     titleRow(track, compact: true)
                     ClockedLyrics(track: track, albumTitle: library.album(containing: track)?.title ?? track.album)
                         .padding(.horizontal, -28)
+                        .onPreferenceChange(LyricsCreditKey.self) { lyricsCredit = $0 }
                 case .queue:
                     titleRow(track, compact: true)
                     QueueView()
@@ -51,6 +54,17 @@ struct NowPlayingView: View {
                 }
                 ScrubBar()
                     .padding(.top, mode == .artwork ? 0 : 8)
+                if mode == .lyrics, let lyricsCredit {
+                    Text(lyricsCredit)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.4))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                        .padding(.top, 8)
+                        .padding(.bottom, -10)  // keeps the buttons from being pushed far down
+                        .transition(.opacity)
+                }
                 transport
                     .padding(.vertical, 22)
                 VolumeRow()

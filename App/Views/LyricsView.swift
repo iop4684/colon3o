@@ -94,19 +94,19 @@ struct LyricsView: View {
                 }
             }
         }
-        .overlay(alignment: .bottom) {
-            if !isLoading, fetchedFrom != nil || romajiNote != nil {
-                let shift = preferences.offset(for: track.id)
-                let from = fetchedFrom.map { "Lyrics from \($0)" + (shift == 0 ? "" : String(format: " · %+.1f s", shift)) }
-                Text([from, romajiNote].compactMap { $0 }.joined(separator: "\n"))
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.4))
-                    .multilineTextAlignment(.center)
-                    .padding(.bottom, 6)
-            }
-        }
+        // Where the lyrics came from, shown by the player under the time and quality row rather
+        // than over the bottom lines here.
+        .preference(key: LyricsCreditKey.self, value: credit)
         .task(id: "\(track.id)#\(router.lyricsRevision)") { await load() }
         .onChange(of: showTranslation) { _, _ in Task { await showHuman() } }
+    }
+
+    /// "Lyrics from …" (with any timing shift) and where the romaji and translation came from.
+    private var credit: String? {
+        guard !isLoading, fetchedFrom != nil || romajiNote != nil else { return nil }
+        let shift = preferences.offset(for: track.id)
+        let from = fetchedFrom.map { "Lyrics from \($0)" + (shift == 0 ? "" : String(format: " · %+.1f s", shift)) }
+        return [from, romajiNote].compactMap { $0 }.joined(separator: "\n")
     }
 
     /// The sources in the order their lyrics are preferred, each with how its lookup stands.
@@ -923,4 +923,10 @@ private extension View {
     func lyricCopyPopover(text: String, romaji: String?) -> some View {
         modifier(LyricCopyPopover(text: text, romaji: romaji))
     }
+}
+
+/// The lyrics' source line, passed up to the player to show under the scrub bar.
+struct LyricsCreditKey: PreferenceKey {
+    static let defaultValue: String? = nil
+    static func reduce(value: inout String?, nextValue: () -> String?) { value = nextValue() ?? value }
 }
