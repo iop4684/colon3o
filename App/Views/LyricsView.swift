@@ -105,21 +105,22 @@ struct LyricsView: View {
         .onChange(of: showTranslation) { _, _ in Task { await showHuman() } }
     }
 
-    /// "Lyrics from …" (with any timing shift) and where the romaji and translation came from, and
-    /// the lines to match a translation against when none was found (or it was picked by hand).
+    /// "Lyrics: …" (with any timing shift) and where the romaji and translation came from, and for
+    /// Japanese songs the lines to match a translation picked on LyricsTranslate against.
     private var credit: LyricsCredit? {
         guard !isLoading, fetchedFrom != nil || romajiNote != nil else { return nil }
         let shift = preferences.offset(for: track.id)
         let from = fetchedFrom.map { "Lyrics: \($0)" + (shift == 0 ? "" : String(format: " (%+.1f s)", shift)) }
         var lines: [String] = []
-        if let human, human.translation.isEmpty || human.translationSource == "LyricsTranslate" {
+        if Self.isJapanese(fetched) {
             switch fetched {
             case let .synced(synced): lines = synced.map(\.text)
             case let .plain(plain): lines = plain
             default: break
             }
         }
-        return LyricsCredit(text: [from, romajiNote].compactMap { $0 }.joined(separator: " · "), translationLines: lines)
+        return LyricsCredit(text: [from, romajiNote].compactMap { $0 }.joined(separator: " · "), japaneseLines: lines,
+                            translationSource: human?.translationSource)
     }
 
     /// The sources in the order their lyrics are preferred, each with how its lookup stands.
@@ -200,7 +201,8 @@ struct LyricsView: View {
             }
             romajiNote = "Romaji: checking\u{2026}"
             let human = await LyricsService.shared.romanized(cacheKey: track.id, title: track.title, artist: track.artist,
-                                                             album: albumTitle, duration: track.duration, lines: lineTexts)
+                                                             album: albumTitle, duration: track.duration, lines: lineTexts,
+                                                             translationFrom: preferences.translationSource(for: track.id))
             guard current() else { return }
             romajiNote = Self.note(for: human)
             self.human = human
@@ -505,7 +507,7 @@ private struct LyricColumn: View, Equatable {
     var sweeps = true
     let onSeek: (Double) -> Void
 
-    static let spacing: CGFloat = 26
+    static let spacing: CGFloat = 38
 
     static func == (a: LyricColumn, b: LyricColumn) -> Bool {
         a.active == b.active && a.browsing == b.browsing && a.position == b.position && a.romajiVersion == b.romajiVersion
@@ -559,7 +561,7 @@ private struct LyricRow: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             content
             if let translation {
                 // Dimmed with its line, like the romaji.
@@ -589,7 +591,7 @@ private struct LyricRow: View, Equatable {
             // where it is, instead of a copy fading out behind the scrolling lines.
             WordByWordLine(line: line, romaji: romaji, position: position, isActive: isActive && sweeps)
         } else {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(line.text).font(LyricsFont.line)
                 if let romaji { Text(romaji.map(\.text).joined(separator: " ")).font(LyricsFont.romaji) }
             }
@@ -621,9 +623,10 @@ private struct InterludeDots: View {
 }
 
 enum LyricsFont {
-    static let line = Font.system(size: 32, weight: .bold)
-    static let romaji = Font.system(size: 17, weight: .semibold)
-    static let translation = Font.system(size: 16, weight: .medium)
+    // Close to Apple Music's: big lines, romaji and translation bold under them, roomy gaps.
+    static let line = Font.system(size: 33, weight: .bold)
+    static let romaji = Font.system(size: 21, weight: .bold)
+    static let translation = Font.system(size: 19, weight: .semibold)
 }
 
 /// One line lighting up word by word, the way Apple Music does: a soft-edged sweep runs left to
@@ -651,7 +654,7 @@ private struct WordByWordLine: View {
     var body: some View {
         TimelineView(.animation(paused: !isActive)) { context in
             let now = estimate(at: context.date)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 // Lines that aren't current are plain text: no per-word pieces to build when they redraw.
                 (isActive ? words : Text(line.text)).font(LyricsFont.line)
                     .textRenderer(WordSweepRenderer(now: now, isActive: isActive))
@@ -949,9 +952,11 @@ private extension View {
 /// The lyrics' source line, passed up to the player to show under the scrub bar.
 struct LyricsCredit: Equatable {
     var text: String
-    /// The song's lyric lines when a translation can be picked on LyricsTranslate (none was
-    /// found, or the one shown was picked there); empty otherwise.
-    var translationLines: [String]
+    /// The song's lyric lines when it's Japanese (romaji and translations apply), to match a
+    /// translation picked on LyricsTranslate against; empty otherwise.
+    var japaneseLines: [String]
+    /// Where the translation shown came from, if there is one.
+    var translationSource: String?
 }
 
 struct LyricsCreditKey: PreferenceKey {

@@ -39,6 +39,14 @@ enum LyricsSource: String, CaseIterable {
     case lrclib = "LRCLIB"
 }
 
+/// Where a song's translation comes from, when picked by hand (automatic: Musixmatch's, else
+/// UtaTime's, else one picked on LyricsTranslate).
+enum TranslationSource: String, CaseIterable {
+    case musixmatch = "Musixmatch"
+    case utaTime = "UtaTime"
+    case lyricsTranslate = "LyricsTranslate"
+}
+
 /// A translation you picked by hand on LyricsTranslate, kept apart from the looked-up romaji so
 /// Search Lyrics Again doesn't lose it. Used only when no site had a translation.
 struct ManualTranslation: Codable {
@@ -98,10 +106,22 @@ final class LyricsPreferences: ObservableObject {
     /// Seconds the lyrics are moved earlier (positive) or later (negative), by song id.
     @Published private(set) var offsets: [String: Double]
     @Published private(set) var sources: [String: String]
+    @Published private(set) var translationSources: [String: String]
 
     private init() {
         offsets = UserDefaults.standard.dictionary(forKey: "lyrics.offsets") as? [String: Double] ?? [:]
         sources = UserDefaults.standard.dictionary(forKey: "lyrics.sources") as? [String: String] ?? [:]
+        translationSources = UserDefaults.standard.dictionary(forKey: "lyrics.translationSources") as? [String: String] ?? [:]
+    }
+
+    /// The translation source picked for this song; nil means automatic.
+    func translationSource(for id: String) -> TranslationSource? {
+        translationSources[id].flatMap(TranslationSource.init(rawValue:))
+    }
+
+    func setTranslationSource(_ source: TranslationSource?, for id: String) {
+        translationSources[id] = source?.rawValue
+        UserDefaults.standard.set(translationSources, forKey: "lyrics.translationSources")
     }
 
     func offset(for id: String) -> Double { offsets[id] ?? 0 }
@@ -318,18 +338,19 @@ actor LyricsService {
     /// with UtaTime's for the lines Musixmatch doesn't have. Looked up once and kept (Search
     /// Lyrics Again looks again); only a lookup that couldn't reach a site is tried again.
     func romanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double,
-                   lines: [String]) async -> HumanRomaji {
+                   lines: [String], translationFrom pick: TranslationSource? = nil) async -> HumanRomaji {
         var result = await lookedUpRomanized(cacheKey: cacheKey, title: title, artist: artist, album: album,
-                                             duration: duration, lines: lines)
-        // No site had a translation: the one you picked on LyricsTranslate, if it fits these lyrics.
-        if result.translation.isEmpty, let data = try? Data(contentsOf: manualTranslationFile(cacheKey)),
+                                             duration: duration, lines: lines, pick: pick == .lyricsTranslate ? nil : pick)
+        // LyricsTranslate picked for this song, or no site had a translation: the one you picked
+        // there, if it fits these lyrics.
+        if pick == .lyricsTranslate || (pick == nil && result.translation.isEmpty), let data = try? Data(contentsOf: manualTranslationFile(cacheKey)),
            let manual = try? JSONDecoder().decode(ManualTranslation.self, from: data) {
             let ids = Set(lines.enumerated().map { UtaTime.lineID($0.offset, $0.element) })
             let fitting = manual.translation.filter { ids.contains($0.key) }
-            if !fitting.isEmpty {
+            if !fitting.isEmpty || pick == .lyricsTranslate {
                 result.translation = fitting
                 result.continues = manual.continues.intersection(ids)
-                result.translationSource = manual.source
+                result.translationSource = fitting.isEmpty ? nil : manual.source
             }
         }
         return result
@@ -349,9 +370,10 @@ actor LyricsService {
     }
 
     private func lookedUpRomanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double,
-                                   lines: [String]) async -> HumanRomaji {
+                                   lines: [String], pick: TranslationSource?) async -> HumanRomaji {
         removeOldRomanizationFiles()
-        let fingerprint = HumanRomaji.fingerprint(lines)
+        // The translation picked is part of what's saved, so changing it looks again.
+        let fingerprint = HumanRomaji.fingerprint(lines) + "-" + (pick?.rawValue ?? "auto")
         if let data = try? Data(contentsOf: romanizationFile(cacheKey)),
            let stored = try? JSONDecoder().decode(HumanRomaji.self, from: data),
            stored.linesFingerprint == fingerprint {
@@ -365,7 +387,7 @@ actor LyricsService {
         // Its own task, so leaving or refreshing the lyrics doesn't cancel the lookup halfway.
         let lookup = Task.detached(priority: .utility) {
             await Self.lookUpRomanized(title: title, artist: artist, album: album, duration: duration, lines: lines,
-                                       musixmatch: known)
+                                       musixmatch: known, pick: pick)
         }
         romajiLookups[lookupKey] = lookup
         var (result, complete) = await lookup.value
@@ -379,7 +401,8 @@ actor LyricsService {
 
     /// The romaji, and whether every site answered (so it can be kept).
     private static func lookUpRomanized(title: String, artist: String, album: String?, duration: Double,
-                                        lines: [String], musixmatch known: (romaji: [String: String], translation: [String: String])?)
+                                        lines: [String], musixmatch known: (romaji: [String: String], translation: [String: String])?,
+                                        pick: TranslationSource?)
         async -> (HumanRomaji, Bool) {
         var result = HumanRomaji()
         var complete = true
@@ -400,21 +423,24 @@ actor LyricsService {
         } }
         // Musixmatch's translation, line by line (its lines are matched by their text, which is
         // exact when the lyrics shown are Musixmatch's own).
-        for (index, line) in lines.enumerated() {
-            if let text = musixmatchTranslation[Musixmatch.key(line)] { result.translation[UtaTime.lineID(index, line)] = text }
+        if pick != .utaTime {
+            for (index, line) in lines.enumerated() {
+                if let text = musixmatchTranslation[Musixmatch.key(line)] { result.translation[UtaTime.lineID(index, line)] = text }
+            }
+            if !result.translation.isEmpty { result.translationSource = "Musixmatch" }
         }
-        if !result.translation.isEmpty { result.translationSource = "Musixmatch" }
         // UtaTime only fills in what Musixmatch is missing: romaji for some Japanese lines, or a
         // translation. When Musixmatch has both, they're used as they are.
         let japanese = lines.filter(Romaji.containsJapanese).map(Musixmatch.key).filter { !$0.isEmpty }
         let missingRomaji = japanese.contains { result.lines[$0] == nil }
-        if !japanese.isEmpty, missingRomaji || result.translation.isEmpty {
+        let wantsUtaTimeTranslation = pick == .utaTime || (pick == nil && result.translation.isEmpty)
+        if !japanese.isEmpty, missingRomaji || wantsUtaTimeTranslation {
             switch await UtaTime.romanized(title: title, artist: artist, lines: lines) {
             case let .found(utaTime):
                 let before = result.lines.count
                 result.lines.merge(utaTime.romaji) { musixmatch, _ in musixmatch }
                 // Its translation (and the lines it joins into one block) only when Musixmatch has none.
-                if result.translation.isEmpty, !utaTime.translation.isEmpty {
+                if wantsUtaTimeTranslation, !utaTime.translation.isEmpty {
                     result.translation = utaTime.translation
                     result.continues = utaTime.continues
                     result.translationSource = "UtaTime"

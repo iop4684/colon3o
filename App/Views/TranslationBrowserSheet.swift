@@ -125,6 +125,7 @@ struct TranslationBrowserSheet: View {
         await LyricsService.shared.saveTranslation(
             ManualTranslation(translation: result.translation, continues: result.continues, source: LyricsTranslate.name),
             cacheKey: request.track.id)
+        LyricsPreferences.shared.setTranslationSource(.lyricsTranslate, for: request.track.id)
         router.lyricsChanged()
         dismiss()
     }
