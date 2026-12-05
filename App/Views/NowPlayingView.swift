@@ -60,17 +60,20 @@ struct NowPlayingView: View {
                 }
                 ScrubBar()
                     .padding(.top, mode == .artwork ? 0 : 8)
-                if mode == .lyrics, let lyricsCredit {
-                    Text(lyricsCredit.text)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.4))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
-                        .padding(.top, 8)
-                        .padding(.bottom, -10)  // keeps the buttons from being pushed far down
-                        .transition(.opacity)
-                }
+                    // In the gap under the times, without taking room: the buttons stay in the
+                    // same place on every screen and don't move when the lyrics finish loading.
+                    .overlay(alignment: .bottom) {
+                        if mode == .lyrics, let lyricsCredit {
+                            Text(lyricsCredit.text)
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.4))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .offset(y: 17)
+                                .transition(.opacity)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 transport
                     .padding(.vertical, 22)
                 VolumeRow()
@@ -472,66 +475,82 @@ struct ScrubBar: View {
 }
 
 struct VolumeRow: View {
+    @StateObject private var volume = SystemVolume()
+    @State private var dragging = false
+
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "speaker.fill").font(.footnote)
-            SystemVolumeSlider().frame(height: 34)
+            // Drawn here like the scrub bar, so it always sits level with the icons (the system
+            // slider re-laid itself out at times, off centre). The hidden system view behind it
+            // sets the volume and keeps iOS's volume pop-up away while the player is open.
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                let height: CGFloat = dragging ? 12 : 7
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.22))
+                    Capsule()
+                        .fill(.white.opacity(dragging ? 0.95 : 0.75))
+                        .frame(width: max(height, width * CGFloat(volume.level)))
+                }
+                .frame(height: height)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { gesture in
+                            dragging = true
+                            volume.set(Float(min(max(gesture.location.x / max(width, 1), 0), 1)))
+                        }
+                        .onEnded { _ in dragging = false }
+                )
+                .animation(.spring(response: 0.3), value: dragging)
+            }
+            .frame(height: 34)
+            .background(alignment: .leading) {
+                HiddenVolumeView(volume: volume).frame(width: 1, height: 1).opacity(0.01)
+            }
             Image(systemName: "speaker.wave.3.fill").font(.footnote)
         }
         .foregroundStyle(.white.opacity(0.6))
     }
 }
 
-/// MPVolumeView puts its slider at the top of its frame; this centres it, so the track lines up
-/// with the speaker icons beside it.
-private final class CenteredVolumeView: MPVolumeView {
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        centerSlider()
-    }
+/// The system volume: followed through the audio session, and set through a hidden MPVolumeView
+/// (the only way an app may change it).
+@MainActor
+final class SystemVolume: ObservableObject {
+    @Published private(set) var level: Float = AVAudioSession.sharedInstance().outputVolume
+    fileprivate weak var host: MPVolumeView?
+    private var observation: NSKeyValueObservation?
 
-    override func didAddSubview(_ subview: UIView) {
-        super.didAddSubview(subview)
-        setNeedsLayout()
-    }
-
-    private func centerSlider() {
-        for case let slider as UISlider in subviews where abs(slider.center.y - bounds.midY) > 0.5 {
-            slider.center.y = bounds.midY
+    init() {
+        observation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] session, _ in
+            let value = session.outputVolume
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.level = value } }
         }
+    }
+
+    func set(_ value: Float) {
+        level = value
+        // Looked up each time: MPVolumeView adds its slider after it's on screen.
+        guard let slider = host?.subviews.compactMap({ $0 as? UISlider }).first else { return }
+        slider.value = value
+        slider.sendActions(for: .valueChanged)
     }
 }
 
-/// The system volume slider (MPVolumeView), restyled to match.
-struct SystemVolumeSlider: UIViewRepresentable {
+private struct HiddenVolumeView: UIViewRepresentable {
+    let volume: SystemVolume
+
     func makeUIView(context: Context) -> MPVolumeView {
-        let view: MPVolumeView = CenteredVolumeView(frame: .zero)
-        view.tintColor = .white
-        style(view)
+        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        view.isUserInteractionEnabled = false
+        volume.host = view
         return view
     }
 
-    func updateUIView(_ view: MPVolumeView, context: Context) {
-        // Styled once in makeUIView. Restyling on every redraw (pausing redraws the player) made
-        // the slider lay its track out again, out of line with the speaker icons.
-        view.setNeedsLayout()
-    }
-
-    private func style(_ view: MPVolumeView) {
-        for case let slider as UISlider in view.subviews {
-            slider.minimumTrackTintColor = UIColor.white.withAlphaComponent(0.75)
-            slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.22)
-            slider.setThumbImage(Self.thumb, for: .normal)
-        }
-    }
-
-    private static let thumb: UIImage = {
-        let size = CGSize(width: 14, height: 14)
-        return UIGraphicsImageRenderer(size: size).image { _ in
-            UIColor.white.setFill()
-            UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).fill()
-        }
-    }()
+    func updateUIView(_ view: MPVolumeView, context: Context) {}
 }
 
 struct AirPlayButton: UIViewRepresentable {
@@ -660,7 +679,7 @@ struct QueueView: View {
 
     private func row(_ track: Track, badge: String? = nil) -> some View {
         HStack(spacing: 12) {
-            ArtworkView(source: library.artwork(for: track), size: 44, cornerRadius: 5)
+            ArtworkView(source: library.artwork(for: track), size: 48, cornerRadius: 6)
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title).lineLimit(1)
                 HStack(spacing: 4) {
@@ -680,7 +699,7 @@ struct QueueView: View {
     /// A Last.fm pick that isn't in the library yet: shown while it's found and downloaded.
     private func discoveryRow(_ item: AutoplayItem) -> some View {
         HStack(spacing: 12) {
-            ArtworkView(source: .remote(item.song.primaryArtist + " " + item.song.title), size: 44, cornerRadius: 5)
+            ArtworkView(source: .remote(item.song.primaryArtist + " " + item.song.title), size: 48, cornerRadius: 6)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.song.title).lineLimit(1)
                 Text(item.song.primaryArtist + " · " + discoveryStatus(item.state))

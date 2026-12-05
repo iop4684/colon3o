@@ -141,7 +141,7 @@ struct AlbumPickerSheet: View {
                             if mergeQuestion == nil { pick(album) } else { pendingMerge = album }
                         } label: {
                             HStack(spacing: 12) {
-                                ArtworkView(source: .album(album), size: 48)
+                                ArtworkView(source: .album(album), size: 48, cornerRadius: 6)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(album.title).foregroundStyle(.primary).lineLimit(1)
                                     Text("\(album.artist) · \(album.tracks.count) song\(album.tracks.count == 1 ? "" : "s")")

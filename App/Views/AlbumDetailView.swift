@@ -390,7 +390,7 @@ struct MergeAlbumsSheet: View {
             if isPicked { picked.remove(other.id) } else { picked.insert(other.id) }
         } label: {
             HStack(spacing: 12) {
-                ArtworkView(source: .album(other), size: 46, cornerRadius: 6)
+                ArtworkView(source: .album(other), size: 48, cornerRadius: 6)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(other.title).lineLimit(1)
                     Text(detail)

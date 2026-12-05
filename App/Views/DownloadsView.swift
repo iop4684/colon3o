@@ -380,7 +380,7 @@ struct DownloadRow: View {
 
     private var row: some View {
         HStack(spacing: 12) {
-            ArtworkView(source: artwork, size: 46, cornerRadius: 6)
+            ArtworkView(source: artwork, size: 48, cornerRadius: 6)
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.filename)
                     .lineLimit(2)
