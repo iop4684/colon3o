@@ -113,7 +113,11 @@ struct TranslationBrowserSheet: View {
             problem = "Open one of the song's translations first: the page with the lyrics and the translation side by side."
             return
         }
-        let result = UtaTime.lineUp(japanese: page.japanese, translation: page.translation, to: request.lines)
+        // Off the main thread: matching every line against the page's text can take a moment on long songs.
+        let lines = request.lines
+        let result = await Task.detached(priority: .userInitiated) {
+            UtaTime.lineUp(japanese: page.japanese, translation: page.translation, to: lines)
+        }.value
         let share = result.total == 0 ? 0 : Double(result.matched) / Double(result.total)
         Diagnostics.shared.log("Lyrics: LyricsTranslate page \(browser.webView.url?.path ?? "?"): \(page.japanese.count) lines, "
                                + "\(result.matched) of \(result.total) song lines match, \(result.translation.count) translated",

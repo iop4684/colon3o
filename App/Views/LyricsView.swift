@@ -43,6 +43,9 @@ struct LyricsView: View {
     /// another song) carries on in the background until its next step, so every step checks it's
     /// still the current one before touching what's shown.
     @State private var loadToken = UUID()
+    /// The song's lines when it's Japanese, worked out once per load rather than on every redraw
+    /// (this view redraws several times a second as the song plays).
+    @State private var japaneseLines: [String] = []
     @AppStorage(LyricsView.translationKey) private var showTranslation = true
     @AppStorage(LyricsView.romajiKey) private var showRomaji = true
     @AppStorage(PerformanceTest.noFadeKey) private var noFade = false
@@ -111,16 +114,8 @@ struct LyricsView: View {
         guard !isLoading, fetchedFrom != nil || romajiNote != nil else { return nil }
         let shift = preferences.offset(for: track.id)
         let from = fetchedFrom.map { "Lyrics: \($0)" + (shift == 0 ? "" : String(format: " (%+.1f s)", shift)) }
-        var lines: [String] = []
-        if Self.isJapanese(fetched) {
-            switch fetched {
-            case let .synced(synced): lines = synced.map(\.text)
-            case let .plain(plain): lines = plain
-            default: break
-            }
-        }
-        return LyricsCredit(text: [from, romajiNote].compactMap { $0 }.joined(separator: " · "), japaneseLines: lines,
-                            translationSource: human?.translationSource)
+        return LyricsCredit(text: [from, romajiNote].compactMap { $0 }.joined(separator: " · "), load: loadToken,
+                            japaneseLines: japaneseLines, translationSource: human?.translationSource)
     }
 
     /// The sources in the order their lyrics are preferred, each with how its lookup stands.
@@ -168,6 +163,7 @@ struct LyricsView: View {
         romajiNote = nil
         translations = [:]
         human = nil
+        japaneseLines = []
         let file = LibraryStore.lyricsURL(for: track)
         var found = await Task.detached(priority: .userInitiated, operation: { LyricsService.localLyrics(at: file) }).value
         guard current() else { return }
@@ -199,6 +195,7 @@ struct LyricsView: View {
             case let .plain(lines): lineTexts = lines
             default: lineTexts = []
             }
+            japaneseLines = lineTexts
             romajiNote = "Romaji: checking\u{2026}"
             let human = await LyricsService.shared.romanized(cacheKey: track.id, title: track.title, artist: track.artist,
                                                              album: albumTitle, duration: track.duration, lines: lineTexts,
@@ -952,11 +949,19 @@ private extension View {
 /// The lyrics' source line, passed up to the player to show under the scrub bar.
 struct LyricsCredit: Equatable {
     var text: String
+    /// Which load of the lyrics this is from; the lines only change with it, so comparing it
+    /// stands in for comparing every line (done each time the lyrics redraw).
+    var load: UUID
     /// The song's lyric lines when it's Japanese (romaji and translations apply), to match a
     /// translation picked on LyricsTranslate against; empty otherwise.
     var japaneseLines: [String]
     /// Where the translation shown came from, if there is one.
     var translationSource: String?
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.load == b.load && a.text == b.text && a.translationSource == b.translationSource
+            && a.japaneseLines.count == b.japaneseLines.count
+    }
 }
 
 struct LyricsCreditKey: PreferenceKey {
