@@ -56,6 +56,13 @@ enum ImportKind {
 }
 
 /// "Find Lyrics…": search LRCLIB by hand for one song.
+/// Picking a translation on LyricsTranslate for a song; `lines` are its lyrics' lines, to match against.
+struct TranslationSearchRequest: Identifiable {
+    let id = UUID()
+    let track: Track
+    let lines: [String]
+}
+
 struct LyricsSearchRequest: Identifiable {
     let id = UUID()
     let track: Track
@@ -124,6 +131,7 @@ final class AppRouter: ObservableObject {
     /// Retag into Album / Add to Album.
     @Published var albumRequest: AlbumRequest?
     @Published var lyricsSearch: LyricsSearchRequest?
+    @Published var translationSearch: TranslationSearchRequest?
     @Published var coverSearch: CoverSearchRequest?
 
     init() {
@@ -138,6 +146,9 @@ final class AppRouter: ObservableObject {
     func importArtworkFile(for target: ArtworkTarget) { presentImporter(.artwork(target)) }
     func importBackupFile() { presentImporter(.backup) }
     func findLyrics(for track: Track) { lyricsSearch = LyricsSearchRequest(track: track) }
+    func findTranslation(for track: Track, lines: [String]) {
+        translationSearch = TranslationSearchRequest(track: track, lines: lines)
+    }
     func findCover(for target: ArtworkTarget) { coverSearch = CoverSearchRequest(target: target) }
     func pickArtworkPhoto(for target: ArtworkTarget) {
         photoTarget = target

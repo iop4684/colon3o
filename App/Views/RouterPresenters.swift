@@ -36,6 +36,9 @@ struct RouterPresenters: ViewModifier {
             .sheet(item: active ? $router.lyricsSearch : .constant(nil)) { request in
                 LyricsSearchSheet(track: request.track)
             }
+            .sheet(item: active ? $router.translationSearch : .constant(nil)) { request in
+                TranslationBrowserSheet(request: request)
+            }
             .sheet(item: active ? $router.coverSearch : .constant(nil)) { request in
                 CoverSearchSheet(target: request.target)
             }

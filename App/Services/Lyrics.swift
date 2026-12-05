@@ -39,6 +39,15 @@ enum LyricsSource: String, CaseIterable {
     case lrclib = "LRCLIB"
 }
 
+/// A translation you picked by hand on LyricsTranslate, kept apart from the looked-up romaji so
+/// Search Lyrics Again doesn't lose it. Used only when no site had a translation.
+struct ManualTranslation: Codable {
+    /// By `UtaTime.lineID`.
+    var translation: [String: String]
+    var continues: Set<String>
+    var source: String
+}
+
 /// Where one source's lookup stands, for the loading screen.
 enum LyricsSourceStatus: Equatable {
     case checking, found, nothing, failed
@@ -58,7 +67,7 @@ struct HumanRomaji: Codable, Equatable {
     var lines: [String: String] = [:]
     /// An English translation by line (`UtaTime.lineID`): UtaTime's, else Musixmatch's.
     var translation: [String: String] = [:]
-    /// "UtaTime" or "Musixmatch", when there's a translation.
+    /// "UtaTime", "Musixmatch" or "LyricsTranslate", when there's a translation.
     var translationSource: String?
     /// Lines that go on into the next one within one of UtaTime's lines (by `Musixmatch.key`).
     var continues: Set<String> = []
@@ -299,6 +308,37 @@ actor LyricsService {
     /// Lyrics Again looks again); only a lookup that couldn't reach a site is tried again.
     func romanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double,
                    lines: [String]) async -> HumanRomaji {
+        var result = await lookedUpRomanized(cacheKey: cacheKey, title: title, artist: artist, album: album,
+                                             duration: duration, lines: lines)
+        // No site had a translation: the one you picked on LyricsTranslate, if it fits these lyrics.
+        if result.translation.isEmpty, let data = try? Data(contentsOf: manualTranslationFile(cacheKey)),
+           let manual = try? JSONDecoder().decode(ManualTranslation.self, from: data) {
+            let ids = Set(lines.enumerated().map { UtaTime.lineID($0.offset, $0.element) })
+            let fitting = manual.translation.filter { ids.contains($0.key) }
+            if !fitting.isEmpty {
+                result.translation = fitting
+                result.continues = manual.continues.intersection(ids)
+                result.translationSource = manual.source
+            }
+        }
+        return result
+    }
+
+    /// Keeps a translation picked by hand for a song (replacing an earlier one).
+    func saveTranslation(_ translation: ManualTranslation, cacheKey: String) {
+        if let data = try? JSONEncoder().encode(translation) {
+            try? data.write(to: manualTranslationFile(cacheKey), options: .atomic)
+        }
+        Diagnostics.shared.log("Lyrics: saved a \(translation.source) translation (\(translation.translation.count) lines)",
+                               category: "lyrics")
+    }
+
+    private func manualTranslationFile(_ cacheKey: String) -> URL {
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-translation.json")
+    }
+
+    private func lookedUpRomanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double,
+                                   lines: [String]) async -> HumanRomaji {
         removeOldRomanizationFiles()
         if let data = try? Data(contentsOf: romanizationFile(cacheKey)),
            let stored = try? JSONDecoder().decode(HumanRomaji.self, from: data) {

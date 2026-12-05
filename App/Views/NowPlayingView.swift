@@ -23,7 +23,7 @@ struct NowPlayingView: View {
     /// change rather than on every redraw.
     @State private var lyricsFile: PlayerMoreMenu.LyricsFile = .none
     /// Where the shown lyrics came from, from the lyrics view; shown under the scrub bar.
-    @State private var lyricsCredit: String?
+    @State private var lyricsCredit: LyricsCredit?
     @AppStorage(PerformanceTest.meterKey) private var showMeter = false
     @AppStorage(PerformanceTest.plainBackgroundKey) private var plainBackground = false
 
@@ -55,7 +55,7 @@ struct NowPlayingView: View {
                 ScrubBar()
                     .padding(.top, mode == .artwork ? 0 : 8)
                 if mode == .lyrics, let lyricsCredit {
-                    Text(lyricsCredit)
+                    Text(lyricsCredit.text)
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.4))
                         .multilineTextAlignment(.center)
@@ -105,6 +105,12 @@ struct NowPlayingView: View {
                     : (LyricsService.fetchedSource(of: file) == nil ? .yours : .fetched)
             }.value
         }
+    }
+
+    /// Whether the ••• menu offers picking a translation on LyricsTranslate.
+    private var translationChoice: PlayerMoreMenu.TranslationChoice {
+        guard let credit = lyricsCredit, !credit.translationLines.isEmpty else { return .none }
+        return credit.text.contains("translation from LyricsTranslate") ? .change : .find
     }
 
     private var largeArtwork: some View {
@@ -197,6 +203,7 @@ struct NowPlayingView: View {
             isFavorite: favorites.isFavorite(track),
             lyricsFile: lyricsFile,
             source: LyricsPreferences.shared.source(for: track.id),
+            translation: mode == .lyrics ? translationChoice : .none,
             actions: PlayerMoreMenu.Actions(
                 equalizer: { showEqualizer = true },
                 toggleFavorite: { favorites.toggle(track) },
@@ -205,6 +212,10 @@ struct NowPlayingView: View {
                     router.findLyrics(for: track)
                 },
                 findCover: { router.findCover(for: target) },
+                findTranslation: {
+                    guard let lines = lyricsCredit?.translationLines, !lines.isEmpty else { return }
+                    router.findTranslation(for: track, lines: lines)
+                },
                 searchAgain: {
                     mode = .lyrics
                     Task {
@@ -794,12 +805,15 @@ struct SpeedControl: View {
 /// doesn't flicker) every time the player screen updates during playback.
 struct PlayerMoreMenu: View, Equatable {
     enum LyricsFile { case none, fetched, yours }
+    /// Picking a translation on LyricsTranslate: offered when no site had one, or to change one picked there.
+    enum TranslationChoice { case none, find, change }
 
     struct Actions {
         let equalizer: () -> Void
         let toggleFavorite: () -> Void
         let findLyrics: () -> Void
         let findCover: () -> Void
+        let findTranslation: () -> Void
         let searchAgain: () -> Void
         let pickSource: (LyricsSource?) -> Void
         let adjustTiming: () -> Void
@@ -817,6 +831,7 @@ struct PlayerMoreMenu: View, Equatable {
     let isFavorite: Bool
     let lyricsFile: LyricsFile
     let source: LyricsSource?
+    let translation: TranslationChoice
     let actions: Actions
 
     @AppStorage(LyricsView.romajiKey) private var showRomaji = true
@@ -829,7 +844,7 @@ struct PlayerMoreMenu: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.trackID == b.trackID && a.artworkID == b.artworkID && a.hasCustomArtwork == b.hasCustomArtwork
             && a.isFavorite == b.isFavorite
-            && a.lyricsFile == b.lyricsFile && a.source == b.source
+            && a.lyricsFile == b.lyricsFile && a.source == b.source && a.translation == b.translation
     }
 
     @State private var shown = false
@@ -875,6 +890,10 @@ struct PlayerMoreMenu: View, Equatable {
                     Toggle(isOn: $showTranslation) { Label("Translation", systemImage: "translate") }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
+                    if translation != .none {
+                        row(translation == .find ? "Find Translation…" : "Change Translation…", "globe",
+                            then: actions.findTranslation)
+                    }
                     if lyricsFile != .none {
                         row("Remove Lyrics File", "doc.badge.minus", role: .destructive, then: actions.removeLyricsFile)
                     }

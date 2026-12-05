@@ -86,6 +86,15 @@ enum UtaTime {
         return nil
     }
 
+    /// Another site's translation, given as its Japanese lines with the translated line of each,
+    /// lined up with the song's lines the same way as UtaTime's own (so it doesn't matter where
+    /// either splits its lines).
+    static func lineUp(japanese: [String], translation: [String], to song: [String])
+        -> (translation: [String: String], continues: Set<String>, matched: Int, total: Int) {
+        let result = align(japanese: japanese, romaji: nil, translation: translation, to: song)
+        return (result.translation, result.continues, result.matched, result.total)
+    }
+
     // MARK: Matching
 
     /// A line cut down to its letters and digits (the same as `Musixmatch.key`), with where each

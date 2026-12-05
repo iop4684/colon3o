@@ -101,12 +101,21 @@ struct LyricsView: View {
         .onChange(of: showTranslation) { _, _ in Task { await showHuman() } }
     }
 
-    /// "Lyrics from …" (with any timing shift) and where the romaji and translation came from.
-    private var credit: String? {
+    /// "Lyrics from …" (with any timing shift) and where the romaji and translation came from, and
+    /// the lines to match a translation against when none was found (or it was picked by hand).
+    private var credit: LyricsCredit? {
         guard !isLoading, fetchedFrom != nil || romajiNote != nil else { return nil }
         let shift = preferences.offset(for: track.id)
         let from = fetchedFrom.map { "Lyrics from \($0)" + (shift == 0 ? "" : String(format: " · %+.1f s", shift)) }
-        return [from, romajiNote].compactMap { $0 }.joined(separator: "\n")
+        var lines: [String] = []
+        if let human, human.translation.isEmpty || human.translationSource == "LyricsTranslate" {
+            switch fetched {
+            case let .synced(synced): lines = synced.map(\.text)
+            case let .plain(plain): lines = plain
+            default: break
+            }
+        }
+        return LyricsCredit(text: [from, romajiNote].compactMap { $0 }.joined(separator: "\n"), translationLines: lines)
     }
 
     /// The sources in the order their lyrics are preferred, each with how its lookup stands.
@@ -926,7 +935,14 @@ private extension View {
 }
 
 /// The lyrics' source line, passed up to the player to show under the scrub bar.
+struct LyricsCredit: Equatable {
+    var text: String
+    /// The song's lyric lines when a translation can be picked on LyricsTranslate (none was
+    /// found, or the one shown was picked there); empty otherwise.
+    var translationLines: [String]
+}
+
 struct LyricsCreditKey: PreferenceKey {
-    static let defaultValue: String? = nil
-    static func reduce(value: inout String?, nextValue: () -> String?) { value = nextValue() ?? value }
+    static let defaultValue: LyricsCredit? = nil
+    static func reduce(value: inout LyricsCredit?, nextValue: () -> LyricsCredit?) { value = nextValue() ?? value }
 }
