@@ -40,7 +40,13 @@ for title, artist, dur in [("普通に歳をとるコトすら","椎名もた",2
     sub = body(calls.get("track.subtitles.get"))
     subs = sub["subtitle_list"][0]["subtitle"] if sub and sub.get("subtitle_list") else None
     lang = subs and subs.get("subtitle_language"); print("subtitle language:", lang)
-    lines = [l["text"] for l in json.loads(subs["subtitle_body"])] if subs else []
+    print("subtitle restricted:", subs and subs.get("restricted"), "body length:", subs and len(subs.get("subtitle_body") or ""))
+    try: lines = [l["text"] for l in json.loads(subs["subtitle_body"])] if subs else []
+    except Exception: lines = []
+    ly = body(calls.get("track.lyrics.get"))
+    ent = ly and ly.get("lyrics")
+    print("plain lyrics restricted:", ent and ent.get("restricted"), "length:", ent and len(ent.get("lyrics_body") or ""))
+    if not lines and ent and ent.get("lyrics_body"): lines = [l for l in ent["lyrics_body"].split("\n") if not l.startswith("*******")]
     rich = []
     if tr.get("has_richsync"):
         r = call("track.richsync.get", {"commontrack_id": ct})
