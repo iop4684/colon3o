@@ -40,12 +40,56 @@ struct LibraryView: View {
     @State private var selection = Set<String>()
     @State private var pendingDelete: [Track]?
     @State private var confirmMerge = false
+    /// The shown scope's sections, filtered and sorted once when something they depend on changes
+    /// (not on every redraw: this view also redraws whenever the player or listening stats change).
+    @State private var built = Built()
+
+    struct Built {
+        var albums: [Section<LibraryItem>] = []
+        var songs: [Section<Track>] = []
+        var songOrder: [Track] = []
+        var artists: [Section<ArtistEntry>] = []
+    }
+
+    /// What the sections depend on.
+    private struct BuildKey: Equatable {
+        var scope: Scope, sort: Sort, query: String, favoritesOnly: Bool
+        var scan: Int, favorites: Int, plays: Int
+    }
+
+    private var buildKey: BuildKey {
+        BuildKey(scope: scope, sort: sort, query: query, favoritesOnly: favoritesOnly, scan: library.scanRevision,
+                 favorites: favoritesOnly ? favorites.songs.hashValue ^ favorites.albums.hashValue : 0,
+                 plays: sort == .plays ? stats.revision : 0)
+    }
+
+    private func rebuild() {
+        switch scope {
+        case .albums:
+            built.albums = makeSections(filteredItems, title: \.title, artist: \.artist, added: \.addedAt, songs: { item in
+                switch item {
+                case let .album(album): return album.tracks
+                case let .single(track): return [track]
+                }
+            })
+        case .songs:
+            built.songs = makeSections(filteredTracks, title: \.title, artist: \.artist, added: \.addedAt, songs: { [$0] })
+            built.songOrder = built.songs.flatMap(\.items)
+        case .artists:
+            built.artists = makeSections(filteredArtists, title: \.name, artist: \.name,
+                                         added: { $0.albums.first?.addedAt ?? .distantPast },
+                                         songs: { $0.albums.flatMap(\.tracks) + $0.singles })
+        case .playlists:
+            break
+        }
+    }
 
     private let columns = [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)]
 
     var body: some View {
         NavigationStack(path: $router.libraryPath) {
             content
+                .onChange(of: buildKey, initial: true) { rebuild() }
                 .navigationTitle("Library")
                 .searchable(text: $query, prompt: "Search your library")
                 .toolbar { toolbar }
@@ -200,30 +244,36 @@ struct LibraryView: View {
             return [Section(letter: "", items: items.sorted { added($0) > added($1) })]
         case .plays:
             // Highest first; an album or artist adds up its songs.
-            let score: (Item) -> Int = { item in
-                songs(item).reduce(0) { total, track in total + stats.plays(of: track) }
+            let scored = items.map { item in
+                (item: item, score: songs(item).reduce(0) { total, track in total + stats.plays(of: track) },
+                 title: SortKey.Prepared(title(item)))
             }
-            let scored = items.map { (item: $0, score: score($0)) }
             return [Section(letter: "", items: scored.sorted { lhs, rhs in
                 if lhs.score != rhs.score { return lhs.score > rhs.score }
-                return SortKey.less(title(lhs.item), title(rhs.item))
+                return lhs.title < rhs.title
             }.map(\.item))]
         case .title, .artist:
-            let key = sort == .title ? title : artist
-            let sorted = items.sorted { lhs, rhs in
-                let left = key(lhs), right = key(rhs)
-                if left != right { return SortKey.less(left, right) }
-                return SortKey.less(title(lhs), title(rhs))
+            // Each item's sort keys are worked out once, not again in every comparison.
+            let keyOf = sort == .title ? title : artist
+            let prepared = items.map { item in
+                (item: item, key: SortKey.Prepared(keyOf(item)), title: SortKey.Prepared(title(item)))
+            }
+            let sorted = prepared.sorted { lhs, rhs in
+                if lhs.key.text != rhs.key.text { return lhs.key < rhs.key }
+                return lhs.title < rhs.title
             }
             var result: [Section<Item>] = []
-            for item in sorted {
-                let letter = SortKey.section(for: key(item))
-                if result.last?.letter == letter {
-                    result[result.count - 1] = Section(letter: letter, items: result[result.count - 1].items + [item])
-                } else {
-                    result.append(Section(letter: letter, items: [item]))
+            var letter: String?
+            var run: [Item] = []
+            for entry in sorted {
+                if entry.key.section != letter {
+                    if let letter, !run.isEmpty { result.append(Section(letter: letter, items: run)) }
+                    letter = entry.key.section
+                    run = []
                 }
+                run.append(entry.item)
             }
+            if let letter, !run.isEmpty { result.append(Section(letter: letter, items: run)) }
             return result
         }
     }
@@ -246,12 +296,7 @@ struct LibraryView: View {
     // MARK: Albums
 
     private var albumsGrid: some View {
-        let sections = makeSections(filteredItems, title: \.title, artist: \.artist, added: \.addedAt, songs: { item in
-            switch item {
-            case let .album(album): return album.tracks
-            case let .single(track): return [track]
-            }
-        })
+        let sections = built.albums
         let letters = sections.map(\.letter).filter { !$0.isEmpty }
         return ScrollViewReader { proxy in
             ScrollView {
@@ -346,8 +391,8 @@ struct LibraryView: View {
     // MARK: Songs
 
     private var songsList: some View {
-        let sections = makeSections(filteredTracks, title: \.title, artist: \.artist, added: \.addedAt, songs: { [$0] })
-        let ordered = sections.flatMap(\.items)
+        let sections = built.songs
+        let ordered = built.songOrder
         let letters = sections.map(\.letter).filter { !$0.isEmpty }
         return ScrollViewReader { proxy in
             ScrollView {
@@ -422,9 +467,7 @@ struct LibraryView: View {
     // MARK: Artists
 
     private var artistsList: some View {
-        let artists = filteredArtists
-        let grouped = makeSections(artists, title: \.name, artist: \.name, added: { $0.albums.first?.addedAt ?? .distantPast },
-                                   songs: { $0.albums.flatMap(\.tracks) + $0.singles })
+        let grouped = built.artists
         let letters = grouped.map(\.letter).filter { !$0.isEmpty }
         return ScrollViewReader { proxy in
             ScrollView {

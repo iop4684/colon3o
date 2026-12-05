@@ -95,6 +95,13 @@ final class DownloadBadge: ObservableObject {
     @Published var count = 0
 }
 
+/// The connection log, apart from SoulseekModel so a new line only redraws the Log screen, not
+/// every screen that watches Soulseek (search results, albums, downloads).
+@MainActor
+final class SoulseekLog: ObservableObject {
+    @Published fileprivate(set) var lines: [String] = []
+}
+
 @MainActor
 final class SoulseekModel: ObservableObject {
     @Published private(set) var connection: ClientState = .disconnected
@@ -115,7 +122,7 @@ final class SoulseekModel: ObservableObject {
     @Published private(set) var uploads: [UploadItem] = []
     @Published private(set) var trackCandidates: [TrackCandidate] = []
     @Published private(set) var isFindingTrack = false
-    @Published private(set) var logLines: [String] = []
+    let log = SoulseekLog()
     @Published var username: String = UserDefaults.standard.string(forKey: "username") ?? ""
     @Published var audioOnly = true {
         didSet { rebuildResults() }
@@ -728,8 +735,10 @@ final class SoulseekModel: ObservableObject {
 
     private func appendLog(_ line: String) {
         let stamp = Formatting.time.string(from: Date())
-        logLines.append("\(stamp)  \(line)")
-        if logLines.count > 500 { logLines.removeFirst(logLines.count - 500) }
+        var lines = log.lines
+        lines.append("\(stamp)  \(line)")
+        if lines.count > 500 { lines.removeFirst(lines.count - 500) }
+        log.lines = lines
         Diagnostics.shared.log(line, category: "soulseek")
     }
 }

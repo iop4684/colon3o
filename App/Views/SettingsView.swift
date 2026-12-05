@@ -463,8 +463,6 @@ struct SoftwareUpdateSettings: View {
 struct LastFMSection: View {
     @Binding var scrobbling: Bool
     @EnvironmentObject private var lastfm: LastFM
-    @EnvironmentObject private var router: AppRouter
-    @EnvironmentObject private var server: WiFiTransferServer
 
     @State private var apiKey = ""
     @State private var apiSecret = ""
@@ -714,12 +712,20 @@ struct LogView: View {
     @EnvironmentObject private var soulseek: SoulseekModel
 
     var body: some View {
-        List(Array(soulseek.logLines.indices.reversed()), id: \.self) { index in
-            Text(soulseek.logLines[index])
+        LogLines(log: soulseek.log)
+            .navigationTitle("Log")
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct LogLines: View {
+    @ObservedObject var log: SoulseekLog
+
+    var body: some View {
+        List(Array(log.lines.indices.reversed()), id: \.self) { index in
+            Text(log.lines[index])
                 .font(.caption.monospaced())
                 .textSelection(.enabled)
         }
-        .navigationTitle("Log")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }

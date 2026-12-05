@@ -4,7 +4,6 @@ import SwiftUI
 struct StatsView: View {
     @EnvironmentObject private var stats: StatsStore
     @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var soulseek: SoulseekModel
     @EnvironmentObject private var playlists: PlaylistStore
     @State private var range = 14
     @State private var confirmReset = false

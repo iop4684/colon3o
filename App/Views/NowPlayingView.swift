@@ -232,7 +232,6 @@ struct NowPlayingView: View {
             hasCustomArtwork: library.hasCustomArtwork(target),
             isFavorite: favorites.isFavorite(track),
             lyricsFile: lyricsFile,
-            source: LyricsPreferences.shared.source(for: track.id),
             actions: PlayerMoreMenu.Actions(
                 equalizer: { showEqualizer = true },
                 toggleFavorite: { favorites.toggle(track) },
@@ -243,14 +242,6 @@ struct NowPlayingView: View {
                 findCover: { router.findCover(for: target) },
                 searchAgain: {
                     mode = .lyrics
-                    Task {
-                        await LyricsService.shared.forget(cacheKey: track.id, fetchedFile: file)
-                        router.lyricsChanged()
-                    }
-                },
-                pickSource: { source in
-                    mode = .lyrics
-                    LyricsPreferences.shared.setSource(source, for: track.id)
                     Task {
                         await LyricsService.shared.forget(cacheKey: track.id, fetchedFile: file)
                         router.lyricsChanged()
@@ -837,7 +828,6 @@ struct PlayerMoreMenu: View, Equatable {
         let findLyrics: () -> Void
         let findCover: () -> Void
         let searchAgain: () -> Void
-        let pickSource: (LyricsSource?) -> Void
         let adjustTiming: () -> Void
         let importLyrics: () -> Void
         let removeLyricsFile: () -> Void
@@ -852,11 +842,8 @@ struct PlayerMoreMenu: View, Equatable {
     let hasCustomArtwork: Bool
     let isFavorite: Bool
     let lyricsFile: LyricsFile
-    let source: LyricsSource?
     let actions: Actions
 
-    @AppStorage(LyricsView.romajiKey) private var showRomaji = true
-    @AppStorage(LyricsView.translationKey) private var showTranslation = true
     @AppStorage(PerformanceTest.meterKey) private var showMeter = false
     @AppStorage(PerformanceTest.noSweepKey) private var noSweep = false
     @AppStorage(PerformanceTest.noFadeKey) private var noFade = false
@@ -865,7 +852,7 @@ struct PlayerMoreMenu: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.trackID == b.trackID && a.artworkID == b.artworkID && a.hasCustomArtwork == b.hasCustomArtwork
             && a.isFavorite == b.isFavorite
-            && a.lyricsFile == b.lyricsFile && a.source == b.source
+            && a.lyricsFile == b.lyricsFile
     }
 
     @State private var shown = false

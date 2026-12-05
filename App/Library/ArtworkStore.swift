@@ -14,6 +14,8 @@ actor ArtworkStore {
 
     private let memory = NSCache<NSString, UIImage>()
     private var inFlight: [String: Task<URL?, Never>] = [:]
+    /// Covers being decoded, by size, so several views asking for the same one at once share it.
+    private var decoding: [String: Task<UIImage?, Never>] = [:]
     private var folderImages: [String: URL?] = [:]
     private var missingEmbedded = Set<String>()
     /// Covers being looked up at Apple in the background to replace a small one.
@@ -31,20 +33,36 @@ actor ArtworkStore {
 
     init() {
         memory.countLimit = 400
+        // Kept by size too: a few hundred big covers would otherwise take hundreds of MB.
+        memory.totalCostLimit = 120 * 1024 * 1024
+    }
+
+    /// The decoded size used for `maxPixel` (so nearby sizes share one cached image).
+    nonisolated static func bucket(for maxPixel: Int) -> Int {
+        [160, 320, 640, 1200, 1600].first { $0 >= maxPixel } ?? 1600
     }
 
     /// `maxPixel` is the longest edge in pixels; images are decoded at (roughly) that size.
     func image(for source: ArtworkSource, maxPixel: Int) async -> UIImage? {
-        let bucket = [160, 320, 640, 1200, 1600].first { $0 >= maxPixel } ?? 1600
-        let cacheKey = "\(source.key)@\(bucket)" as NSString
+        let bucket = Self.bucket(for: maxPixel)
+        let key = "\(source.key)@\(bucket)"
+        let cacheKey = key as NSString
         if let cached = memory.object(forKey: cacheKey) { return cached }
+        if let running = decoding[key] { return await running.value }
 
-        guard let file = await file(for: source) else {
-            hadMisses = true
-            return nil
+        let task = Task<UIImage?, Never> {
+            guard let file = await self.file(for: source) else { return nil }
+            return await Task.detached(priority: .userInitiated) { Self.downsample(file, maxPixel: bucket) }.value
         }
-        let image = await Task.detached(priority: .userInitiated) { Self.downsample(file, maxPixel: bucket) }.value
-        if let image { memory.setObject(image, forKey: cacheKey) } else { hadMisses = true }
+        decoding[key] = task
+        let image = await task.value
+        decoding[key] = nil
+        if let image {
+            let bytes = image.cgImage.map { $0.bytesPerRow * $0.height } ?? bucket * bucket * 4
+            memory.setObject(image, forKey: cacheKey, cost: bytes)
+        } else {
+            hadMisses = true
+        }
         return image
     }
 

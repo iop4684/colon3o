@@ -11,8 +11,12 @@ struct ArtworkView: View {
     @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
     @State private var loadedKey: String?
+    /// The width it's laid out at, when no size was given (grid tiles, headers), so the cover is
+    /// decoded at the size shown rather than a large default.
+    @State private var measuredWidth: CGFloat = 0
 
-    private var taskID: String { "\(source?.key ?? "none")#\(library.artworkRevision)" }
+    private var pixels: Int { Int((size ?? measuredWidth) * displayScale) }
+    private var taskID: String { "\(source?.key ?? "none")#\(library.artworkRevision)#\(ArtworkStore.bucket(for: pixels))" }
 
     var body: some View {
         Color.clear
@@ -33,13 +37,17 @@ struct ArtworkView: View {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                if size == nil, abs(width - measuredWidth) > 1 { measuredWidth = width }
+            }
             .task(id: taskID) {
                 guard let source else {
                     image = nil
                     return
                 }
+                // Not laid out yet: wait for its width rather than decoding at a guessed size.
+                guard pixels > 0 else { return }
                 if loadedKey != source.key { image = nil }
-                let pixels = Int((size ?? 220) * displayScale)
                 let loaded = await ArtworkStore.shared.image(for: source, maxPixel: pixels)
                 guard !Task.isCancelled else { return }
                 if loaded != nil || loadedKey != source.key {

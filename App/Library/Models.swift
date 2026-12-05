@@ -189,4 +189,27 @@ enum SortKey {
     }
 
     static let alphabet: [String] = (65...90).map { String(UnicodeScalar($0)!) } + ["#"]
+
+    /// A name's section and sortable form, worked out once so sorting a long list doesn't redo
+    /// them in every comparison. Orders the same way as `less`.
+    struct Prepared {
+        let text: String
+        let section: String
+        let sortable: String
+
+        init(_ text: String) {
+            self.text = text
+            section = SortKey.section(for: text)
+            sortable = SortKey.sortable(text)
+        }
+
+        static func < (lhs: Prepared, rhs: Prepared) -> Bool {
+            if lhs.section != rhs.section {
+                if lhs.section == "#" { return false }
+                if rhs.section == "#" { return true }
+                return lhs.section < rhs.section
+            }
+            return lhs.sortable.localizedStandardCompare(rhs.sortable) == .orderedAscending
+        }
+    }
 }

@@ -283,7 +283,6 @@ struct PlaylistDetailView: View {
     @EnvironmentObject private var favorites: FavoritesStore
     @EnvironmentObject private var stats: StatsStore
     @EnvironmentObject private var player: Player
-    @EnvironmentObject private var router: AppRouter
     @Environment(\.dismiss) private var dismiss
 
     @State private var renaming = false
