@@ -285,21 +285,23 @@ struct LyricsView: View {
 
     /// Where the romaji came from, and whether UtaTime was checked.
     private static func note(for human: HumanRomaji) -> String {
+        let translated = human.translationSource.map { " · translation from \($0)" } ?? ""
         let utaTime: String? = switch human.utaTime {
         case .notNeeded: nil
-        case .found: human.translation.isEmpty ? "UtaTime ✓" : "UtaTime ✓ · translation from UtaTime"
+        case .found: "UtaTime ✓"
         case .notFound: "not on UtaTime"
         case .unreachable: "couldn't reach UtaTime"
         }
         if human.fromMusixmatch {
-            let translated = human.translation.isEmpty ? "" : " · translation from UtaTime"
-            return "Romaji from Musixmatch" + (human.utaTime == .found ? " + UtaTime" + translated : utaTime.map { " · \($0)" } ?? "")
+            let romaji = "Romaji from Musixmatch" + (human.utaTime == .found ? " + UtaTime" : utaTime.map { " · \($0)" } ?? "")
+            return romaji + translated
         }
-        switch human.utaTime {
-        case .found: return "Romaji from UtaTime" + (human.translation.isEmpty ? "" : " · translation too")
-        case .notNeeded: return "Romaji: automatic"
-        default: return "Romaji: automatic · \(utaTime ?? "")"
+        let romaji: String = switch human.utaTime {
+        case .found: "Romaji from UtaTime"
+        case .notNeeded: "Romaji: automatic"
+        default: "Romaji: automatic · \(utaTime ?? "")"
         }
+        return romaji + translated
     }
 
     nonisolated private static func romanize(_ lyrics: Lyrics?, human: [String: String]) -> [Int: [Romaji.Piece]] {

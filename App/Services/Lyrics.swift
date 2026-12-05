@@ -56,8 +56,10 @@ struct HumanRomaji: Codable, Equatable {
     }
 
     var lines: [String: String] = [:]
-    /// UtaTime's English translation, by line (`Musixmatch.key`), when it has one.
+    /// An English translation by line (`UtaTime.lineID`): UtaTime's, else Musixmatch's.
     var translation: [String: String] = [:]
+    /// "UtaTime" or "Musixmatch", when there's a translation.
+    var translationSource: String?
     /// Lines that go on into the next one within one of UtaTime's lines (by `Musixmatch.key`).
     var continues: Set<String> = []
     var fromMusixmatch = false
@@ -246,13 +248,13 @@ actor LyricsService {
             case .musixmatch:
                 guard let result = try await Musixmatch.shared.fetch(title: title, artist: artist, album: album, duration: duration)
                 else {
-                    musixmatchRomaji[cacheKey] = [:]
+                    musixmatchRomaji[cacheKey] = ([:], [:])
                     return .none
                 }
                 // Its romanization is used whichever source's lyrics are shown (matched by line).
                 // (Kept only briefly: cleared if it builds up from songs that never ask for romaji.)
                 if musixmatchRomaji.count > 50 { musixmatchRomaji.removeAll() }
-                musixmatchRomaji[cacheKey] = result.romanized
+                musixmatchRomaji[cacheKey] = (result.romanized, result.translated)
                 return .found(result.lyrics, lrc: result.lrc, entry: nil)
             }
         } catch {
@@ -266,19 +268,19 @@ actor LyricsService {
 
     private func romanizationFile(_ cacheKey: String) -> URL {
         // "-romaji5": saved since UtaTime was added (and fixed), so songs looked up before get UtaTime too.
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji9.json")
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji10.json")
     }
 
     private var removedOldRomanizationFiles = false
 
-    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji8.json"), once.
+    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji9.json"), once.
     private func removeOldRomanizationFiles() {
         guard !removedOldRomanizationFiles else { return }
         removedOldRomanizationFiles = true
         let folder = directory
         Task.detached(priority: .background) {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            let old = (try? NSRegularExpression(pattern: #"-romaji[1-8]?\.json$"#))
+            let old = (try? NSRegularExpression(pattern: #"-romaji[1-9]?\.json$"#))
             var removed = 0
             for name in names where old?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
                 if (try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))) != nil { removed += 1 }
@@ -289,8 +291,8 @@ actor LyricsService {
 
     /// Lookups under way, by song, so two at once for the same song share one.
     private var romajiLookups: [String: Task<(HumanRomaji, Bool), Never>] = [:]
-    /// Musixmatch's romaji from fetching the lyrics just now, so it isn't asked twice.
-    private var musixmatchRomaji: [String: [String: String]] = [:]
+    /// Musixmatch's romaji and translation from fetching the lyrics just now, so it isn't asked twice.
+    private var musixmatchRomaji: [String: (romaji: [String: String], translation: [String: String])] = [:]
 
     /// Romaji written by people, by line (`Musixmatch.key`), for a song's lyrics: Musixmatch's,
     /// with UtaTime's for the lines Musixmatch doesn't have. Looked up once and kept (Search
@@ -321,16 +323,20 @@ actor LyricsService {
 
     /// The romaji, and whether every site answered (so it can be kept).
     private static func lookUpRomanized(title: String, artist: String, album: String?, duration: Double,
-                                        lines: [String], musixmatch known: [String: String]?) async -> (HumanRomaji, Bool) {
+                                        lines: [String], musixmatch known: (romaji: [String: String], translation: [String: String])?)
+        async -> (HumanRomaji, Bool) {
         var result = HumanRomaji()
         var complete = true
+        var musixmatchTranslation: [String: String] = [:]
         if let known {
-            result.lines = known
-            result.fromMusixmatch = !known.isEmpty
+            result.lines = known.romaji
+            result.fromMusixmatch = !known.romaji.isEmpty
+            musixmatchTranslation = known.translation
         } else { do {
             let found = try await Musixmatch.shared.fetch(title: title, artist: artist, album: album, duration: duration)
             result.lines = found?.romanized ?? [:]
             result.fromMusixmatch = !result.lines.isEmpty
+            musixmatchTranslation = found?.translated ?? [:]
         } catch {
             Diagnostics.shared.log("Lyrics: Musixmatch romaji failed for \(artist) – \(title): \(error.localizedDescription)",
                                    category: "lyrics")
@@ -344,6 +350,7 @@ actor LyricsService {
                 result.lines.merge(utaTime.romaji) { musixmatch, _ in musixmatch }
                 result.translation = utaTime.translation
                 result.continues = utaTime.continues
+                if !utaTime.translation.isEmpty { result.translationSource = "UtaTime" }
                 result.utaTime = .found
             case .notFound:
                 result.utaTime = .notFound
@@ -351,6 +358,13 @@ actor LyricsService {
                 result.utaTime = .unreachable
                 complete = false
             }
+        }
+        // No translation on UtaTime: Musixmatch's, matched by each line's text.
+        if result.translation.isEmpty, !musixmatchTranslation.isEmpty {
+            for (index, line) in lines.enumerated() {
+                if let text = musixmatchTranslation[Musixmatch.key(line)] { result.translation[UtaTime.lineID(index, line)] = text }
+            }
+            if !result.translation.isEmpty { result.translationSource = "Musixmatch" }
         }
         return (result, complete)
     }

@@ -15,6 +15,8 @@ actor Musixmatch {
         let lrc: String?
         /// Romanized lines by their original text (see `key(_:)`), when Musixmatch has them.
         let romanized: [String: String]
+        /// English translations written by people, by original line, when Musixmatch has them.
+        var translated: [String: String] = [:]
     }
 
     enum Failure: LocalizedError {
@@ -83,11 +85,14 @@ actor Musixmatch {
         }
         guard let lyrics else { return nil }
 
-        var romanized: [String: String] = [:]
+        var romanized: [String: String] = [:], translated: [String: String] = [:]
         if let language, ["ja", "ko", "zh"].contains(language), let commonTrack {
-            romanized = (try? await romanization(commonTrack: commonTrack, language: language)) ?? [:]
+            async let romaji = try? romanization(commonTrack: commonTrack, language: language)
+            async let english = try? translations(commonTrack: commonTrack, into: "en")
+            romanized = await romaji ?? [:]
+            translated = await english ?? [:]
         }
-        return Result(lyrics: lyrics, lrc: lrc, romanized: romanized)
+        return Result(lyrics: lyrics, lrc: lrc, romanized: romanized, translated: translated)
     }
 
     /// `[{"ts": 12.3, "te": 15.1, "l": [{"c": "word", "o": 0.0}, {"c": " ", "o": 0.4}, …], "x": "line"}, …]`
@@ -133,8 +138,13 @@ actor Musixmatch {
 
     /// Musixmatch's romanization ("rj" for Japanese, "rk" Korean, "rz" Chinese), by original line.
     private func romanization(commonTrack: String, language: String) async throws -> [String: String] {
+        try await translations(commonTrack: commonTrack, into: "r" + language.prefix(1))
+    }
+
+    /// A translation (or romanization) written by people, by original line.
+    private func translations(commonTrack: String, into language: String) async throws -> [String: String] {
         let message = try await call("crowd.track.translations.get",
-                                     ["commontrack_id": commonTrack, "selected_language": "r" + language.prefix(1)])
+                                     ["commontrack_id": commonTrack, "selected_language": language])
         let list = (message["body"] as? [String: Any])?["translations_list"] as? [[String: Any]] ?? []
         var result: [String: String] = [:]
         for item in list {
