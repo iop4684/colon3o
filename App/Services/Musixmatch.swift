@@ -1,7 +1,8 @@
 import Foundation
 
 /// Musixmatch, the biggest lyrics catalogue: line-synced lyrics, often word-synced ("richsync"),
-/// and for Japanese, Korean and Chinese songs often a romanization written by people.
+/// and for Japanese songs often a romanization and an English translation written by people.
+/// (Only Japanese is asked for: other languages can be added later.)
 ///
 /// It has no public API for this: like EeveeSpotify, colon3o talks to the endpoints Musixmatch's
 /// own iOS app uses, with the anonymous token that app is handed. So it can stop working, or start
@@ -86,7 +87,7 @@ actor Musixmatch {
         guard let lyrics else { return nil }
 
         var romanized: [String: String] = [:], translated: [String: String] = [:]
-        if let language, ["ja", "ko", "zh"].contains(language), let commonTrack {
+        if language == "ja", let commonTrack {
             async let romaji = try? romanization(commonTrack: commonTrack, language: language)
             async let english = try? translations(commonTrack: commonTrack, into: "en")
             romanized = await romaji ?? [:]
@@ -136,7 +137,7 @@ actor Musixmatch {
         return out.isEmpty ? nil : out.joined(separator: "\n")
     }
 
-    /// Musixmatch's romanization ("rj" for Japanese, "rk" Korean, "rz" Chinese), by original line.
+    /// Musixmatch's romanization ("rj" for Japanese), by original line.
     private func romanization(commonTrack: String, language: String) async throws -> [String: String] {
         try await translations(commonTrack: commonTrack, into: "r" + language.prefix(1))
     }

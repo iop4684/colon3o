@@ -8,7 +8,7 @@ import Foundation
 enum Romaji {
     /// One romaji word and the stretch of the original line (in UTF-16 units) it reads.
     struct Piece: Hashable {
-        let text: String
+        var text: String
         let location: Int
         let length: Int
     }
@@ -24,7 +24,8 @@ enum Romaji {
     static func pieces(written: String, for text: String) -> [Piece]? {
         let words = written.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return nil }
-        if let found = pieces(text), found.count == words.count {
+        let found = pieces(text)
+        if let found, found.count == words.count {
             return zip(found, words).map {
                 Piece(text: agreeingOnParticle(written: $1, found: $0.text), location: $0.location, length: $0.length)
             }
@@ -33,12 +34,34 @@ enum Romaji {
         let weights = words.map { Double(max($0.count, 1)) }
         let sum = weights.reduce(0, +)
         var done = 0.0
-        return zip(words, weights).map { word, weight in
+        var result: [Piece] = zip(words, weights).map { word, weight in
             let start = Int((done / sum * Double(total)).rounded())
             done += weight
             let end = Int((done / sum * Double(total)).rounded())
             return Piece(text: word, location: start, length: max(end - start, 1))
         }
+        // The words don't line up one to one, so a particle written as spelled ("ha", "he") is
+        // matched by place instead: the nearest は or へ this app reads as a particle ("wa", "e").
+        if let found {
+            let source = text as NSString
+            var used = Set<Int>()
+            for index in result.indices {
+                let lower = result[index].text.lowercased()
+                guard lower == "ha" || lower == "he" else { continue }
+                let spoken = lower == "ha" ? "wa" : "e", kana = lower == "ha" ? "は" : "へ"
+                let center = Double(result[index].location) + Double(result[index].length) / 2
+                let candidates = found.indices.filter { at in
+                    !used.contains(at) && found[at].text == spoken && found[at].length == 1
+                        && found[at].location < source.length && source.substring(with: NSRange(location: found[at].location, length: 1)) == kana
+                }
+                guard let nearest = candidates.min(by: {
+                    abs(Double(found[$0].location) + 0.5 - center) < abs(Double(found[$1].location) + 0.5 - center)
+                }), abs(Double(found[nearest].location) + 0.5 - center) <= 4 else { continue }
+                used.insert(nearest)
+                result[index].text = result[index].text.first?.isUppercase == true ? spoken.capitalized : spoken
+            }
+        }
+        return result
     }
 
     /// A person's romaji often writes a particle as it's spelled ("ha", "he") where it's spoken
