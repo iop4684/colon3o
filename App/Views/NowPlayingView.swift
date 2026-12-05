@@ -47,10 +47,10 @@ struct NowPlayingView: View {
                     ClockedLyrics(track: track, albumTitle: library.album(containing: track)?.title ?? track.album)
                         .padding(.horizontal, -28)
                         .onPreferenceChange(LyricsCreditKey.self) { lyricsCredit = $0 }
-                        // Like Apple Music: a small button over the bottom left of the lyrics.
-                        .overlay(alignment: .bottomLeading) {
+                        // A small button over the bottom right of the lyrics, its right edge lined up
+                        // with the end of the scrub bar.
+                        .overlay(alignment: .bottomTrailing) {
                             lyricsOptions(track)
-                                .padding(.leading, 28)
                                 .padding(.bottom, 10)
                         }
                 case .queue:
@@ -124,6 +124,7 @@ struct NowPlayingView: View {
             canPickLyrics: lyricsFile != .yours,
             lyricsSource: LyricsPreferences.shared.source(for: track.id),
             translationSource: LyricsPreferences.shared.translationSource(for: track.id),
+            romajiSource: LyricsPreferences.shared.romajiSource(for: track.id),
             translationShown: credit?.translationSource,
             pickLyrics: { source in
                 LyricsPreferences.shared.setSource(source, for: track.id)
@@ -134,6 +135,10 @@ struct NowPlayingView: View {
             },
             pickTranslation: { source in
                 LyricsPreferences.shared.setTranslationSource(source, for: track.id)
+                router.lyricsChanged()
+            },
+            pickRomaji: { source in
+                LyricsPreferences.shared.setRomajiSource(source, for: track.id)
                 router.lyricsChanged()
             },
             findOnLyricsTranslate: {
@@ -999,8 +1004,8 @@ struct LyricsTimingSheet: View {
     }
 }
 
-/// The button over the bottom left of the lyrics, like Apple Music's translation button: romaji
-/// and translation on or off, and the source of the lyrics and of the translation for this song.
+/// The button over the bottom right of the lyrics: the source of the lyrics, translation and
+/// romaji for this song, and romaji and translation on or off (at the bottom, nearest the button).
 /// Equatable on what it shows, so an open menu isn't rebuilt while the song plays.
 struct LyricsOptionsButton: View, Equatable {
     let trackID: String
@@ -1009,10 +1014,12 @@ struct LyricsOptionsButton: View, Equatable {
     let canPickLyrics: Bool
     let lyricsSource: LyricsSource?
     let translationSource: TranslationSource?
+    let romajiSource: RomajiSource?
     /// Where the translation shown came from, for the Auto entry.
     let translationShown: String?
     let pickLyrics: (LyricsSource?) -> Void
     let pickTranslation: (TranslationSource?) -> Void
+    let pickRomaji: (RomajiSource?) -> Void
     let findOnLyricsTranslate: () -> Void
 
     @AppStorage(LyricsView.romajiKey) private var showRomaji = true
@@ -1021,42 +1028,46 @@ struct LyricsOptionsButton: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.trackID == b.trackID && a.isJapanese == b.isJapanese && a.canPickLyrics == b.canPickLyrics
             && a.lyricsSource == b.lyricsSource && a.translationSource == b.translationSource
-            && a.translationShown == b.translationShown
+            && a.romajiSource == b.romajiSource && a.translationShown == b.translationShown
+    }
+
+    /// A menu row with the checkmark on the left when it's the current choice (a toggle, so it
+    /// looks like a picker's row; inline pickers hide their section's title).
+    private func choice(_ title: String, icon: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
+        Toggle(isOn: Binding(get: { selected }, set: { _ in action() })) {
+            if let icon { Label(title, systemImage: icon) } else { Text(title) }
+        }
     }
 
     var body: some View {
         if isJapanese || canPickLyrics {
             Menu {
-                if isJapanese {
-                    Section {
-                        Toggle(isOn: $showTranslation) { Label("Translation", systemImage: "translate") }
-                        Toggle(isOn: $showRomaji) { Label("Romaji", systemImage: "character.textbox") }
-                    }
-                    Section("Translation Source") {
-                        Picker(selection: Binding(get: { translationSource },  // LyricsTranslate has its own entry below
-                                                  set: { pickTranslation($0) })) {
-                            Text(translationSource == nil ? "Auto" + (translationShown.map { " (\($0))" } ?? " (none found)") : "Auto")
-                                .tag(TranslationSource?.none)
-                            Text("Musixmatch").tag(Optional(TranslationSource.musixmatch))
-                            Text("UtaTime").tag(Optional(TranslationSource.utaTime))
-                        } label: {
-                            Text("Translation Source")
-                        }
-                        .pickerStyle(.inline)
-                        Button(action: findOnLyricsTranslate) {
-                            Label("LyricsTranslate\u{2026}", systemImage: translationSource == .lyricsTranslate ? "checkmark" : "globe")
+                if canPickLyrics {
+                    Section("Lyrics") {
+                        choice("Auto", selected: lyricsSource == nil) { pickLyrics(nil) }
+                        ForEach(LyricsSource.allCases, id: \.self) { source in
+                            choice(source.rawValue, selected: lyricsSource == source) { pickLyrics(source) }
                         }
                     }
                 }
-                if canPickLyrics {
-                    Section("Lyrics Source") {
-                        Picker(selection: Binding(get: { lyricsSource }, set: { pickLyrics($0) })) {
-                            Text("Auto").tag(LyricsSource?.none)
-                            ForEach(LyricsSource.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
-                        } label: {
-                            Text("Lyrics Source")
+                if isJapanese {
+                    Section("Translation") {
+                        choice("Auto" + (translationSource == nil ? (translationShown.map { " (\($0))" } ?? " (none found)") : ""),
+                               selected: translationSource == nil) { pickTranslation(nil) }
+                        choice("Musixmatch", selected: translationSource == .musixmatch) { pickTranslation(.musixmatch) }
+                        choice("UtaTime", selected: translationSource == .utaTime) { pickTranslation(.utaTime) }
+                        choice("LyricsTranslate\u{2026}", icon: "globe", selected: translationSource == .lyricsTranslate,
+                               action: findOnLyricsTranslate)
+                    }
+                    Section("Romaji") {
+                        choice("Auto", selected: romajiSource == nil) { pickRomaji(nil) }
+                        ForEach(RomajiSource.allCases, id: \.self) { source in
+                            choice(source.rawValue, selected: romajiSource == source) { pickRomaji(source) }
                         }
-                        .pickerStyle(.inline)
+                    }
+                    Section {
+                        Toggle(isOn: $showRomaji) { Label("Romaji", systemImage: "character.textbox") }
+                        Toggle(isOn: $showTranslation) { Label("Translation", systemImage: "translate") }
                     }
                 }
             } label: {

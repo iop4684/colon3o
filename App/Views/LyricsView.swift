@@ -199,7 +199,8 @@ struct LyricsView: View {
             romajiNote = "Romaji: checking\u{2026}"
             let human = await LyricsService.shared.romanized(cacheKey: track.id, title: track.title, artist: track.artist,
                                                              album: albumTitle, duration: track.duration, lines: lineTexts,
-                                                             translationFrom: preferences.translationSource(for: track.id))
+                                                             translationFrom: preferences.translationSource(for: track.id),
+                                                             romajiFrom: preferences.romajiSource(for: track.id))
             guard current() else { return }
             romajiNote = Self.note(for: human)
             self.human = human
@@ -309,11 +310,11 @@ struct LyricsView: View {
 
     /// Which sources were used in the end for the romaji and the translation.
     private static func note(for human: HumanRomaji) -> String {
-        let romaji = switch (human.fromMusixmatch, human.utaTime == .found) {
+        let romaji = switch (human.fromMusixmatch, human.romajiFromUtaTime) {
         case (true, true): "Musixmatch + UtaTime"
         case (true, false): "Musixmatch"
         case (false, true): "UtaTime"
-        case (false, false): "automatic"
+        case (false, false): "App Reading"
         }
         return "Romaji: \(romaji)" + (human.translationSource.map { " · Translation: \($0)" } ?? "")
     }
@@ -623,7 +624,7 @@ enum LyricsFont {
     // Close to Apple Music's: big lines, romaji and translation bold under them, roomy gaps.
     static let line = Font.system(size: 33, weight: .bold)
     static let romaji = Font.system(size: 21, weight: .bold)
-    static let translation = Font.system(size: 19, weight: .semibold)
+    static let translation = Font.system(size: 17, weight: .semibold)
 }
 
 /// One line lighting up word by word, the way Apple Music does: a soft-edged sweep runs left to
