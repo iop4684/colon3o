@@ -1050,40 +1050,39 @@ struct LyricsOptionsButton: View, Equatable {
             && a.romajiSource == b.romajiSource && a.translationShown == b.translationShown
     }
 
-    /// A menu row with the checkmark on the left when it's the current choice (a toggle, so it
-    /// looks like a picker's row; inline pickers hide their section's title).
-    private func choice(_ title: String, icon: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
-        Toggle(isOn: Binding(get: { selected }, set: { _ in action() })) {
-            if let icon { Label(title, systemImage: icon) } else { Text(title) }
-        }
-    }
-
     var body: some View {
         if isJapanese || canPickLyrics {
             Menu {
+                // One row per source, showing the current choice; tapping it opens the choices.
                 if canPickLyrics {
-                    Section("Lyrics") {
-                        choice("Auto", selected: lyricsSource == nil) { pickLyrics(nil) }
-                        ForEach(LyricsSource.allCases, id: \.self) { source in
-                            choice(source.rawValue, selected: lyricsSource == source) { pickLyrics(source) }
-                        }
+                    Picker(selection: Binding(get: { lyricsSource }, set: { pickLyrics($0) })) {
+                        Text("Auto").tag(LyricsSource?.none)
+                        ForEach(LyricsSource.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                    } label: {
+                        Label("Lyrics", systemImage: "quote.bubble")
                     }
+                    .pickerStyle(.menu)
                 }
                 if isJapanese {
-                    Section("Translation") {
-                        choice("Auto" + (translationSource == nil ? (translationShown.map { " (\($0))" } ?? " (none found)") : ""),
-                               selected: translationSource == nil) { pickTranslation(nil) }
-                        choice("Musixmatch", selected: translationSource == .musixmatch) { pickTranslation(.musixmatch) }
-                        choice("UtaTime", selected: translationSource == .utaTime) { pickTranslation(.utaTime) }
-                        choice("LyricsTranslate\u{2026}", icon: "globe", selected: translationSource == .lyricsTranslate,
-                               action: findOnLyricsTranslate)
+                    Picker(selection: Binding(get: { translationSource }, set: { source in
+                        if source == .lyricsTranslate { findOnLyricsTranslate() } else { pickTranslation(source) }
+                    })) {
+                        Text("Auto" + (translationSource == nil ? (translationShown.map { " (\($0))" } ?? " (none found)") : ""))
+                            .tag(TranslationSource?.none)
+                        Text("Musixmatch").tag(Optional(TranslationSource.musixmatch))
+                        Text("UtaTime").tag(Optional(TranslationSource.utaTime))
+                        Label("LyricsTranslate\u{2026}", systemImage: "globe").tag(Optional(TranslationSource.lyricsTranslate))
+                    } label: {
+                        Label("Translation Source", systemImage: "translate")
                     }
-                    Section("Romaji") {
-                        choice("Auto", selected: romajiSource == nil) { pickRomaji(nil) }
-                        ForEach(RomajiSource.allCases, id: \.self) { source in
-                            choice(source.rawValue, selected: romajiSource == source) { pickRomaji(source) }
-                        }
+                    .pickerStyle(.menu)
+                    Picker(selection: Binding(get: { romajiSource }, set: { pickRomaji($0) })) {
+                        Text("Auto").tag(RomajiSource?.none)
+                        ForEach(RomajiSource.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                    } label: {
+                        Label("Romaji Source", systemImage: "character.textbox")
                     }
+                    .pickerStyle(.menu)
                     Section {
                         Toggle(isOn: $showRomaji) { Label("Romaji", systemImage: "character.textbox") }
                         Toggle(isOn: $showTranslation) { Label("Translation", systemImage: "translate") }
