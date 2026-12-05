@@ -48,7 +48,10 @@ enum UtaTime {
                 log("no romaji page for \(path)")
                 continue
             }
-            guard let japanese = panel("Original", in: html), let romaji = panel("Romaji", in: html) else {
+            let blocks = panels(in: html)
+            log("/global\(path) blocks: " + blocks.map { "\($0.id) (\($0.lines.count))" }.joined(separator: ", "))
+            guard let japanese = blocks.first(where: { $0.id == "Original" })?.lines,
+                  let romaji = blocks.first(where: { $0.id == "Romaji" })?.lines else {
                 log("couldn't read the lyrics on /global\(path)")
                 continue
             }
@@ -63,8 +66,17 @@ enum UtaTime {
                 log("\(path): \(japanese.count) Japanese lines but \(romaji.count) romaji lines")
                 return nil
             }
-            var english = panel("English", in: html)
-            if english?.count != japanese.count { english = nil }
+            // The English translation: a block labelled English (an official one first), else
+            // any other block in Latin script.
+            let others = blocks.filter { $0.id != "Original" && $0.id != "Romaji" && !$0.id.localizedCaseInsensitiveContains("romaji") }
+            let candidates = others.filter { $0.id.localizedCaseInsensitiveContains("english") }
+                .sorted { $0.id.localizedCaseInsensitiveContains("official") && !$1.id.localizedCaseInsensitiveContains("official") }
+                + others.filter { !$0.id.localizedCaseInsensitiveContains("english") && !$0.lines.contains(where: Romaji.containsJapanese) }
+            var english: [String]?
+            for candidate in candidates {
+                if let lines = linedUp(candidate.lines, with: japanese) { english = lines; break }
+                log("\(path): translation \(candidate.id) has \(candidate.lines.count) lines, Japanese \(japanese.count)")
+            }
             let result = align(japanese: japanese, romaji: romaji, translation: english, to: lines)
             log("found \(path): romaji for \(result.matched) of \(result.total) Japanese lines"
                 + (english == nil ? ", no translation" : ", with translation"))
@@ -272,14 +284,37 @@ enum UtaTime {
         return html
     }
 
-    /// The lines of one block of a /global/ page (#Romaji, #Original, #English): its
-    /// <span class="line-text"> elements, blank lines kept, so the blocks line up one to one.
-    private static func panel(_ id: String, in html: String) -> [String]? {
-        guard let block = html.range(of: "id=\"\(id)\""),
-              let text = html.range(of: "class=\"olyrictext", range: block.upperBound..<html.endIndex) else { return nil }
-        let end = html.range(of: "class=\"olyrictext", range: text.upperBound..<html.endIndex)?.lowerBound ?? html.endIndex
-        let lines = matches(#"<span class="line-text">(.*?)</span>"#, in: String(html[text.upperBound..<end])).map(plainText)
-        return lines.count >= 2 ? lines : nil
+    /// The blocks of a /global/ page by their id (Romaji, Original, English, …), each its
+    /// <span class="line-text"> lines, blank lines kept, so the blocks line up one to one.
+    private static func panels(in html: String) -> [(id: String, lines: [String])] {
+        guard let regex = try? NSRegularExpression(pattern: #"<div[^>]*\bclass="contents[^"]*"[^>]*>"#) else { return [] }
+        let starts = regex.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap { Range($0.range, in: html) }
+        var result: [(String, [String])] = []
+        for (index, start) in starts.enumerated() {
+            let tag = String(html[start])
+            guard let id = matches(#"\bid="([^"]+)""#, in: tag).first else { continue }
+            let end = index + 1 < starts.count ? starts[index + 1].lowerBound : html.endIndex
+            let lines = matches(#"<span class="line-text">(.*?)</span>"#, in: String(html[start.upperBound..<end])).map(plainText)
+            if lines.count >= 2 { result.append((id, lines)) }
+        }
+        return result
+    }
+
+    /// A translation lined up with the Japanese: the same lines, or the same apart from blank
+    /// lines at the ends.
+    private static func linedUp(_ translation: [String], with japanese: [String]) -> [String]? {
+        if translation.count == japanese.count { return translation }
+        func trimmed(_ lines: [String]) -> ArraySlice<String> {
+            var slice = lines[...]
+            while slice.first?.isEmpty == true { slice = slice.dropFirst() }
+            while slice.last?.isEmpty == true { slice = slice.dropLast() }
+            return slice
+        }
+        let ja = trimmed(japanese), tr = trimmed(translation)
+        guard ja.count == tr.count else { return nil }
+        var result = Array(repeating: "", count: japanese.count)
+        for (offset, line) in tr.enumerated() { result[ja.startIndex + offset] = line }
+        return result
     }
 
     /// The page, or nil when there's no such page (404). Throws when the site can't be reached.

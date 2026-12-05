@@ -266,19 +266,19 @@ actor LyricsService {
 
     private func romanizationFile(_ cacheKey: String) -> URL {
         // "-romaji5": saved since UtaTime was added (and fixed), so songs looked up before get UtaTime too.
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji8.json")
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji9.json")
     }
 
     private var removedOldRomanizationFiles = false
 
-    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji7.json"), once.
+    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji8.json"), once.
     private func removeOldRomanizationFiles() {
         guard !removedOldRomanizationFiles else { return }
         removedOldRomanizationFiles = true
         let folder = directory
         Task.detached(priority: .background) {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            let old = (try? NSRegularExpression(pattern: #"-romaji[1-7]?\.json$"#))
+            let old = (try? NSRegularExpression(pattern: #"-romaji[1-8]?\.json$"#))
             var removed = 0
             for name in names where old?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
                 if (try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))) != nil { removed += 1 }
