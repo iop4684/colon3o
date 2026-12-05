@@ -202,6 +202,7 @@ final class Player: ObservableObject {
         for backend in [engine, avPlayer] as [PlaybackBackend] {
             backend.onFinish = { [weak self] in self?.trackFinished() }
         }
+        avPlayer.onFailure = { [weak self] in self?.couldNotPlay() }
         configureRemoteCommands()
 
         let center = NotificationCenter.default
@@ -276,6 +277,7 @@ final class Player: ObservableObject {
     }
 
     func moveInQueue(from offsets: IndexSet, to destination: Int) {
+        guard queue.indices.contains(index) else { return }
         var upcoming = Array(upNext)
         upcoming.move(fromOffsets: offsets, toOffset: destination)
         queue = Array(queue[...index]) + upcoming
@@ -674,6 +676,13 @@ final class Player: ObservableObject {
         closeListening(natural: false)
         loadedTrack = track
         listenClosed = false
+        // A file that's gone (deleted or moved outside the app) is skipped, not "played" silently.
+        guard FileManager.default.fileExists(atPath: track.url.path) else {
+            Diagnostics.shared.log("Playing \(track.id): the file is missing; skipping it", category: "playback")
+            backend?.pause()  // the previous song mustn't carry on under the skipped one
+            DispatchQueue.main.async { [weak self] in self?.couldNotPlay() }
+            return
+        }
 
         // The new file goes straight into the backend that's already playing: the engine keeps
         // running and only its player node swaps files, so a song change is a clean cut. (Stopping
@@ -750,6 +759,35 @@ final class Player: ObservableObject {
         if info != output { output = info }
     }
 
+    /// Songs in a row that couldn't be played, so a queue of missing or broken files stops
+    /// instead of skipping round and round.
+    private var failedInARow = 0
+
+    /// The current song can't be played: move on to the next one.
+    private func couldNotPlay() {
+        guard current != nil else { return }
+        failedInARow += 1
+        Diagnostics.shared.log("Playing \(current?.id ?? "?") failed; moving on (\(failedInARow) in a row)", category: "playback")
+        if failedInARow >= max(queue.count, 1) {
+            failedInARow = 0
+            backend?.stop()
+            backend = nil
+            isPlaying = false
+            updateNowPlaying()
+            return
+        }
+        listenClosed = true  // nothing was heard: not a listen or a skip
+        if index + 1 < queue.count || repeatMode != .off {
+            index = index + 1 < queue.count ? index + 1 : 0
+            loadCurrent(autoplay: true)
+        } else {
+            backend?.stop()
+            backend = nil
+            isPlaying = false
+            updateNowPlaying()
+        }
+    }
+
     private func trackFinished() {
         maybeScrobble(force: true)
         closeListening(natural: true)
@@ -791,6 +829,7 @@ final class Player: ObservableObject {
         guard let backend else { return }
         if isPlaying {
             clock.position = backend.currentTime
+            if failedInARow > 0, clock.position > 1 { failedInARow = 0 }
             listened += 0.2
             maybeScrobble(force: false)
             if let track = current {

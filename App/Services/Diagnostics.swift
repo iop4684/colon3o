@@ -18,6 +18,10 @@ final class Diagnostics: NSObject, @unchecked Sendable {
     private let maxLines = 3000
     private let writeQueue = DispatchQueue(label: "colon3.diagnostics")
     private var sessionHandle: FileHandle?
+    /// Bytes written to the session file (on `writeQueue`), so a session left running for days
+    /// (downloads in the background) can't grow it without end.
+    private var sessionBytes = 0
+    private static let sessionLimit = 8 * 1024 * 1024
 
     let logsDirectory: URL
     let crashesDirectory: URL
@@ -131,12 +135,23 @@ final class Diagnostics: NSObject, @unchecked Sendable {
         let line = "\(Self.stamp.string(from: Date())) [\(category)] \(message)"
         lock.lock()
         buffer.append(line)
-        if buffer.count > maxLines { buffer.removeFirst(buffer.count - maxLines) }
+        // Trimmed in batches, not one line at a time (each trim moves the whole buffer).
+        if buffer.count > maxLines + 300 { buffer.removeFirst(buffer.count - maxLines) }
         lock.unlock()
 
         writeQueue.async { [weak self] in
-            guard let self, let data = (line + "\n").data(using: .utf8) else { return }
-            self.sessionHandle?.write(data)
+            guard let self, let handle = self.sessionHandle, let data = (line + "\n").data(using: .utf8) else { return }
+            if self.sessionBytes + data.count > Self.sessionLimit {
+                // Over the limit: start the file again (the in-memory buffer keeps recent lines).
+                try? handle.truncate(atOffset: 0)
+                try? handle.seek(toOffset: 0)
+                self.sessionBytes = 0
+                let note = Data("\(Self.stamp.string(from: Date())) [app] Session log restarted (over 8 MB)\n".utf8)
+                handle.write(note)
+                self.sessionBytes += note.count
+            }
+            handle.write(data)
+            self.sessionBytes += data.count
         }
         didLog.send()
     }
@@ -150,6 +165,7 @@ final class Diagnostics: NSObject, @unchecked Sendable {
         lock.lock(); buffer.removeAll(); lock.unlock()
         writeQueue.async { [weak self] in
             self?.sessionHandle?.truncateFile(atOffset: 0)
+            self?.sessionBytes = 0
         }
         didLog.send()
     }

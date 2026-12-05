@@ -310,6 +310,11 @@ final class EngineBackend: PlaybackBackend {
 @MainActor
 final class AVPlayerBackend: PlaybackBackend {
     var onFinish: (() -> Void)?
+    /// Called when the current file can't be played (unreadable, or it stopped partway), so the
+    /// player moves on instead of sitting on a silent "playing" song.
+    var onFailure: (() -> Void)?
+    private var failureObserver: NSObjectProtocol?
+    private var statusObservation: NSKeyValueObservation?
     private let player = AVPlayer()
     private var endObserver: NSObjectProtocol?
 
@@ -341,6 +346,15 @@ final class AVPlayerBackend: PlaybackBackend {
                                                              queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.onFinish?() }
         }
+        if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
+        failureObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item,
+                                                                 queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onFailure?() }
+        }
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.onFailure?() } }
+        }
         player.replaceCurrentItem(with: item)
     }
 
@@ -358,6 +372,9 @@ final class AVPlayerBackend: PlaybackBackend {
         player.pause()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
+        if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
+        failureObserver = nil
+        statusObservation = nil
         player.replaceCurrentItem(with: nil)
     }
 }
