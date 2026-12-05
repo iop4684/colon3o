@@ -87,7 +87,7 @@ actor Musixmatch {
         guard let lyrics else { return nil }
 
         var romanized: [String: String] = [:], translated: [String: String] = [:]
-        if language == "ja", let commonTrack {
+        if let language, language == "ja", let commonTrack {
             async let romaji = try? romanization(commonTrack: commonTrack, language: language)
             async let english = try? translations(commonTrack: commonTrack, into: "en")
             romanized = await romaji ?? [:]
