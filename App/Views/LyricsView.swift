@@ -39,6 +39,10 @@ struct LyricsView: View {
     @State private var fetched: Lyrics?
     /// Romaji and translation written by people, once looked up.
     @State private var human: HumanRomaji?
+    /// The load under way. A load that was replaced (Search Lyrics Again, lyrics picked by hand,
+    /// another song) carries on in the background until its next step, so every step checks it's
+    /// still the current one before touching what's shown.
+    @State private var loadToken = UUID()
     @AppStorage(LyricsView.translationKey) private var showTranslation = true
     @AppStorage(LyricsView.romajiKey) private var showRomaji = true
     @AppStorage(PerformanceTest.noFadeKey) private var noFade = false
@@ -106,7 +110,7 @@ struct LyricsView: View {
     private var credit: LyricsCredit? {
         guard !isLoading, fetchedFrom != nil || romajiNote != nil else { return nil }
         let shift = preferences.offset(for: track.id)
-        let from = fetchedFrom.map { "Lyrics from \($0)" + (shift == 0 ? "" : String(format: " · %+.1f s", shift)) }
+        let from = fetchedFrom.map { "Lyrics: \($0)" + (shift == 0 ? "" : String(format: " (%+.1f s)", shift)) }
         var lines: [String] = []
         if let human, human.translation.isEmpty || human.translationSource == "LyricsTranslate" {
             switch fetched {
@@ -115,7 +119,7 @@ struct LyricsView: View {
             default: break
             }
         }
-        return LyricsCredit(text: [from, romajiNote].compactMap { $0 }.joined(separator: "\n"), translationLines: lines)
+        return LyricsCredit(text: [from, romajiNote].compactMap { $0 }.joined(separator: " · "), translationLines: lines)
     }
 
     /// The sources in the order their lyrics are preferred, each with how its lookup stands.
@@ -155,24 +159,33 @@ struct LyricsView: View {
     }
 
     private func load() async {
+        let token = UUID()
+        loadToken = token
+        func current() -> Bool { loadToken == token && !Task.isCancelled }
         isLoading = true
         progress = [:]
         romajiNote = nil
         translations = [:]
         human = nil
         let file = LibraryStore.lyricsURL(for: track)
-        if let local = await Task.detached(priority: .userInitiated, operation: { LyricsService.localLyrics(at: file) }).value {
-            lyrics = local
-        } else {
-            lyrics = await LyricsService.shared.lyrics(title: track.title, artist: track.artist, album: albumTitle,
-                                                       duration: track.duration, cacheKey: track.id, saveTo: file,
-                                                       only: preferences.source(for: track.id),
-                                                       onProgress: { progress = $0 })
+        var found = await Task.detached(priority: .userInitiated, operation: { LyricsService.localLyrics(at: file) }).value
+        guard current() else { return }
+        if found == nil {
+            found = await LyricsService.shared.lyrics(title: track.title, artist: track.artist, album: albumTitle,
+                                                      duration: track.duration, cacheKey: track.id, saveTo: file,
+                                                      only: preferences.source(for: track.id),
+                                                      onProgress: { if current() { progress = $0 } })
+            guard current() else { return }
         }
-        fetchedFrom = await Task.detached { LyricsService.fetchedSource(of: file) }.value
+        lyrics = found
+        let source = await Task.detached { LyricsService.fetchedSource(of: file) }.value
+        guard current() else { return }
+        fetchedFrom = source
         fetched = lyrics
         let loaded = lyrics
-        romaji = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: [:]) }.value
+        let automatic = await Task.detached(priority: .userInitiated) { Self.romanize(loaded, human: [:]) }.value
+        guard current() else { return }
+        romaji = automatic
         romajiVersion += 1
         // The lyrics show now, with the automatic romaji; romaji written by people replaces it when it arrives.
         isLoading = false
@@ -185,10 +198,10 @@ struct LyricsView: View {
             case let .plain(lines): lineTexts = lines
             default: lineTexts = []
             }
-            romajiNote = "Romaji: checking Musixmatch and UtaTime\u{2026}"
+            romajiNote = "Romaji: checking\u{2026}"
             let human = await LyricsService.shared.romanized(cacheKey: track.id, title: track.title, artist: track.artist,
                                                              album: albumTitle, duration: track.duration, lines: lineTexts)
-            guard !Task.isCancelled else { return }
+            guard current() else { return }
             romajiNote = Self.note(for: human)
             self.human = human
             await showHuman()
@@ -201,13 +214,16 @@ struct LyricsView: View {
     /// Japanese, romaji for all of it, then its translation.
     private func showHuman() async {
         guard let fetched, let human else { return }
+        let token = loadToken
         let merge = showTranslation && !human.translation.isEmpty
         let shown = merge ? Self.merged(fetched, human: human) : (fetched, Self.translations(fetched, from: human.translation), [:])
         lyrics = shown.0
         translations = showTranslation ? shown.1 : [:]
         let lines = human.lines.merging(shown.2) { written, _ in written }
         let result = shown.0
-        romaji = await Task.detached(priority: .userInitiated) { Self.romanize(result, human: lines) }.value
+        let written = await Task.detached(priority: .userInitiated) { Self.romanize(result, human: lines) }.value
+        guard loadToken == token else { return }
+        romaji = written
         romajiVersion += 1
     }
 
@@ -292,25 +308,15 @@ struct LyricsView: View {
         return result
     }
 
-    /// Where the romaji came from, and whether UtaTime was checked.
+    /// Which sources were used in the end for the romaji and the translation.
     private static func note(for human: HumanRomaji) -> String {
-        let translated = human.translationSource.map { " · translation from \($0)" } ?? ""
-        let utaTime: String? = switch human.utaTime {
-        case .notNeeded: nil
-        case .found: "UtaTime ✓"
-        case .notFound: "not on UtaTime"
-        case .unreachable: "couldn't reach UtaTime"
+        let romaji = switch (human.fromMusixmatch, human.utaTime == .found) {
+        case (true, true): "Musixmatch + UtaTime"
+        case (true, false): "Musixmatch"
+        case (false, true): "UtaTime"
+        case (false, false): "automatic"
         }
-        if human.fromMusixmatch {
-            let romaji = "Romaji from Musixmatch" + (human.utaTime == .found ? " + UtaTime" : utaTime.map { " · \($0)" } ?? "")
-            return romaji + translated
-        }
-        let romaji: String = switch human.utaTime {
-        case .found: "Romaji from UtaTime"
-        case .notNeeded: "Romaji: automatic"
-        default: "Romaji: automatic · \(utaTime ?? "")"
-        }
-        return romaji + translated
+        return "Romaji: \(romaji)" + (human.translationSource.map { " · Translation: \($0)" } ?? "")
     }
 
     nonisolated private static func romanize(_ lyrics: Lyrics?, human: [String: String]) -> [Int: [Romaji.Piece]] {
@@ -418,6 +424,12 @@ struct LyricsView: View {
                 } else {
                     withAnimation(Self.glide) { scroll.scrollTo(id: newValue, anchor: Self.anchorPoint) }
                 }
+            }
+            // New lyrics or lines merged for a translation (bumped with the romaji each time):
+            // the current line can keep its number but sit somewhere else, so move to it again.
+            .onChange(of: romajiVersion) { _, _ in
+                guard !userScrolling, active >= 0 else { return }
+                scroll.scrollTo(id: active, anchor: Self.anchorPoint)
             }
         }
         .mask(noFade ? AnyView(Color.black) : AnyView(fade))

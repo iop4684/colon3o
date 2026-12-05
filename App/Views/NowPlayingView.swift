@@ -110,7 +110,7 @@ struct NowPlayingView: View {
     /// Whether the ••• menu offers picking a translation on LyricsTranslate.
     private var translationChoice: PlayerMoreMenu.TranslationChoice {
         guard let credit = lyricsCredit, !credit.translationLines.isEmpty else { return .none }
-        return credit.text.contains("translation from LyricsTranslate") ? .change : .find
+        return credit.text.contains("Translation: LyricsTranslate") ? .change : .find
     }
 
     private var largeArtwork: some View {

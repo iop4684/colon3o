@@ -73,6 +73,13 @@ struct HumanRomaji: Codable, Equatable {
     var continues: Set<String> = []
     var fromMusixmatch = false
     var utaTime: UtaTimeCheck = .notNeeded
+    /// Which lyrics this was made for (`fingerprint(_:)`), so a saved result for other lyrics
+    /// (picked by hand, imported, looked up again) is never used.
+    var linesFingerprint: String?
+
+    static func fingerprint(_ lines: [String]) -> String {
+        MD5.hex(lines.map(Musixmatch.key).joined(separator: "\n"))
+    }
 }
 
 extension Array where Element == LyricsSource {
@@ -277,19 +284,20 @@ actor LyricsService {
 
     private func romanizationFile(_ cacheKey: String) -> URL {
         // "-romaji5": saved since UtaTime was added (and fixed), so songs looked up before get UtaTime too.
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji10.json")
+        // "-romaji11": Musixmatch's romaji and translation used as they are when it has both.
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji11.json")
     }
 
     private var removedOldRomanizationFiles = false
 
-    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji9.json"), once.
+    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji10.json"), once.
     private func removeOldRomanizationFiles() {
         guard !removedOldRomanizationFiles else { return }
         removedOldRomanizationFiles = true
         let folder = directory
         Task.detached(priority: .background) {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            let old = (try? NSRegularExpression(pattern: #"-romaji[1-9]?\.json$"#))
+            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|10)?\.json$"#))
             var removed = 0
             for name in names where old?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
                 if (try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))) != nil { removed += 1 }
@@ -298,8 +306,11 @@ actor LyricsService {
         }
     }
 
-    /// Lookups under way, by song, so two at once for the same song share one.
+    /// Lookups under way, by song and lyrics, so two at once for the same lyrics share one.
     private var romajiLookups: [String: Task<(HumanRomaji, Bool), Never>] = [:]
+    /// Bumped by Search Lyrics Again (and lyrics picked by hand), so a lookup that was already
+    /// under way for the old lyrics doesn't save its result over the new ones.
+    private var romajiGeneration: [String: Int] = [:]
     /// Musixmatch's romaji and translation from fetching the lyrics just now, so it isn't asked twice.
     private var musixmatchRomaji: [String: (romaji: [String: String], translation: [String: String])] = [:]
 
@@ -340,22 +351,27 @@ actor LyricsService {
     private func lookedUpRomanized(cacheKey: String, title: String, artist: String, album: String?, duration: Double,
                                    lines: [String]) async -> HumanRomaji {
         removeOldRomanizationFiles()
+        let fingerprint = HumanRomaji.fingerprint(lines)
         if let data = try? Data(contentsOf: romanizationFile(cacheKey)),
-           let stored = try? JSONDecoder().decode(HumanRomaji.self, from: data) {
+           let stored = try? JSONDecoder().decode(HumanRomaji.self, from: data),
+           stored.linesFingerprint == fingerprint {
             return stored
         }
         guard AppSettings.lyricsLookupEnabled else { return HumanRomaji() }
-        if let running = romajiLookups[cacheKey] { return await running.value.0 }
+        let lookupKey = cacheKey + "#" + fingerprint
+        if let running = romajiLookups[lookupKey] { return await running.value.0 }
         let known = musixmatchRomaji.removeValue(forKey: cacheKey)
+        let generation = romajiGeneration[cacheKey, default: 0]
         // Its own task, so leaving or refreshing the lyrics doesn't cancel the lookup halfway.
         let lookup = Task.detached(priority: .utility) {
             await Self.lookUpRomanized(title: title, artist: artist, album: album, duration: duration, lines: lines,
                                        musixmatch: known)
         }
-        romajiLookups[cacheKey] = lookup
-        let (result, complete) = await lookup.value
-        romajiLookups[cacheKey] = nil
-        if complete, let data = try? JSONEncoder().encode(result) {
+        romajiLookups[lookupKey] = lookup
+        var (result, complete) = await lookup.value
+        if romajiLookups[lookupKey] == lookup { romajiLookups[lookupKey] = nil }
+        result.linesFingerprint = fingerprint
+        if complete, generation == romajiGeneration[cacheKey, default: 0], let data = try? JSONEncoder().encode(result) {
             try? data.write(to: romanizationFile(cacheKey), options: .atomic)
         }
         return result
@@ -382,29 +398,34 @@ actor LyricsService {
                                    category: "lyrics")
             complete = false
         } }
+        // Musixmatch's translation, line by line (its lines are matched by their text, which is
+        // exact when the lyrics shown are Musixmatch's own).
+        for (index, line) in lines.enumerated() {
+            if let text = musixmatchTranslation[Musixmatch.key(line)] { result.translation[UtaTime.lineID(index, line)] = text }
+        }
+        if !result.translation.isEmpty { result.translationSource = "Musixmatch" }
+        // UtaTime only fills in what Musixmatch is missing: romaji for some Japanese lines, or a
+        // translation. When Musixmatch has both, they're used as they are.
         let japanese = lines.filter(Romaji.containsJapanese).map(Musixmatch.key).filter { !$0.isEmpty }
-        // Asked for every Japanese song: its translation is wanted even when Musixmatch has all the romaji.
-        if !japanese.isEmpty {
+        let missingRomaji = japanese.contains { result.lines[$0] == nil }
+        if !japanese.isEmpty, missingRomaji || result.translation.isEmpty {
             switch await UtaTime.romanized(title: title, artist: artist, lines: lines) {
             case let .found(utaTime):
+                let before = result.lines.count
                 result.lines.merge(utaTime.romaji) { musixmatch, _ in musixmatch }
-                result.translation = utaTime.translation
-                result.continues = utaTime.continues
-                if !utaTime.translation.isEmpty { result.translationSource = "UtaTime" }
-                result.utaTime = .found
+                // Its translation (and the lines it joins into one block) only when Musixmatch has none.
+                if result.translation.isEmpty, !utaTime.translation.isEmpty {
+                    result.translation = utaTime.translation
+                    result.continues = utaTime.continues
+                    result.translationSource = "UtaTime"
+                }
+                result.utaTime = result.lines.count > before || result.translationSource == "UtaTime" ? .found : .notFound
             case .notFound:
                 result.utaTime = .notFound
             case .unreachable:
                 result.utaTime = .unreachable
                 complete = false
             }
-        }
-        // No translation on UtaTime: Musixmatch's, matched by each line's text.
-        if result.translation.isEmpty, !musixmatchTranslation.isEmpty {
-            for (index, line) in lines.enumerated() {
-                if let text = musixmatchTranslation[Musixmatch.key(line)] { result.translation[UtaTime.lineID(index, line)] = text }
-            }
-            if !result.translation.isEmpty { result.translationSource = "Musixmatch" }
         }
         return (result, complete)
     }
@@ -474,6 +495,9 @@ actor LyricsService {
     func forget(cacheKey: String, fetchedFile: URL? = nil) {
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(MD5.hex(cacheKey) + ".json"))
         try? FileManager.default.removeItem(at: romanizationFile(cacheKey))
+        romajiGeneration[cacheKey, default: 0] += 1
+        romajiLookups = romajiLookups.filter { !$0.key.hasPrefix(cacheKey + "#") }
+        musixmatchRomaji[cacheKey] = nil
         if let fetchedFile, Self.fetchedSource(of: fetchedFile) != nil {
             try? FileManager.default.removeItem(at: fetchedFile)
         }
