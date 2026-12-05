@@ -165,6 +165,9 @@ enum UtaTime {
 
         var romajiResult: [String: String] = [:], translationResult: [String: String] = [:]
         var continues = Set<String>()
+        /// Each matched song line's first and last UtaTime line, and whether it ends partway
+        /// through the last one.
+        var spans: [Int: (first: Int, last: Int, endsInside: Bool)] = [:]
         var matched = 0, total = 0
         var cursor = 0
         for (lineIndex, line) in song.enumerated() where Romaji.containsJapanese(line) {
@@ -194,7 +197,7 @@ enum UtaTime {
             let id = lineID(lineIndex, line)
             // Ends partway through an UtaTime line: the next synced line carries on with it.
             let endsInside = place[end - 1] + 1 < keys[owner[end - 1]].characters.count
-            if endsInside { continues.insert(id) }
+            spans[lineIndex] = (owner[start], owner[end - 1], endsInside)
             // Each UtaTime line's translation goes under the synced line where that line ends.
             if let translation {
                 let ending = (owner[start]...owner[end - 1]).filter { $0 != owner[end - 1] || !endsInside }
@@ -219,6 +222,15 @@ enum UtaTime {
                 if let read = Romaji.of(String(decoding: utf16[from...], as: UTF16.self)) { parts.append(read) }
             }
             if !parts.isEmpty { romajiResult[key] = parts.joined(separator: " ") }
+        }
+        // A line carries on into the next only when the very next song line was matched and starts
+        // in the UtaTime line this one ended inside. (Ending partway through alone isn't enough: the
+        // next line can be a blank pause, or a different line when the one between didn't match,
+        // which merged lines that don't belong together.)
+        for (lineIndex, span) in spans where span.endsInside {
+            if let next = spans[lineIndex + 1], next.first == span.last {
+                continues.insert(lineID(lineIndex, song[lineIndex]))
+            }
         }
         return (romajiResult, translationResult, continues, matched, total)
     }

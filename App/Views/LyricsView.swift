@@ -239,9 +239,16 @@ struct LyricsView: View {
         // Runs of line numbers: a line joins the next when it goes on into it.
         var groups: [[Int]] = []
         var run: [Int] = []
+        func isSung(_ text: String) -> Bool {
+            let trimmed = text.trimmingCharacters(in: .whitespaces)
+            return !trimmed.isEmpty && trimmed != "♪"
+        }
         for index in texts.indices {
             run.append(index)
-            if !human.continues.contains(UtaTime.lineID(index, texts[index])) || index == texts.count - 1 {
+            // Never into a pause (a blank line or ♪) or past the end.
+            let carriesOn = human.continues.contains(UtaTime.lineID(index, texts[index]))
+                && index + 1 < texts.count && isSung(texts[index + 1])
+            if !carriesOn {
                 groups.append(run)
                 run = []
             }
@@ -265,9 +272,15 @@ struct LyricsView: View {
             let result = groups.enumerated().map { newIndex, group -> LyricLine in
                 let parts = group.map { lines[$0] }
                 var words: [LyricWord] = []
-                if parts.allSatisfy({ !$0.words.isEmpty }) {
+                // Word-timed when any of its lines are: a line without word timings is swept as one
+                // word over its own time, so each part lights up when it's sung, not all at once.
+                if parts.contains(where: { !$0.words.isEmpty }) {
                     for (index, part) in parts.enumerated() {
                         var partWords = part.words
+                        if partWords.isEmpty {
+                            let end = index + 1 < parts.count ? parts[index + 1].time : part.wordsEnd
+                            partWords = [LyricWord(time: part.time, text: part.text, end: end)]
+                        }
                         // A space between the merged lines.
                         if index < parts.count - 1, var last = partWords.last, !last.text.hasSuffix(" ") {
                             last.text += " "
