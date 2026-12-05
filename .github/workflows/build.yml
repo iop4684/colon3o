@@ -101,6 +101,57 @@ jobs:
           # Never publish an IPA without the app in it.
           test "$(stat -f%z colon3o.ipa 2>/dev/null || stat -c%s colon3o.ipa)" -gt 1000000
 
+      - name: Write the AltStore source
+        # An AltStore-style source (also read by SideStore and LiveContainer's Sources tab), published
+        # with the IPA so adding its link once is enough: each build shows up there as an update.
+        #   https://github.com/iop4684/colon3o/releases/download/beta-latest/altsource.json
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ steps.version.outputs.build }}
+          CHANNEL: ${{ steps.version.outputs.channel }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+          repo, ref, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_SHA"]
+          tag = f"{ref}-latest"
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          # The commit message comes from git, not the event payload.
+          message = subprocess.run(["git", "log", "-1", "--format=%s"], capture_output=True, text=True).stdout.strip()
+          channel = os.environ["CHANNEL"]
+          source = {
+              "name": "colon3o" + (" Beta" if channel == "beta" else ""),
+              "identifier": "com.iop4684.colon3o.source" + (".beta" if channel == "beta" else ""),
+              "sourceURL": f"{base}/altsource.json",
+              "subtitle": "Personal build of colon3",
+              "iconURL": f"https://raw.githubusercontent.com/{repo}/{sha}/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+              "tintColor": "#E5484D",
+              "apps": [{
+                  "name": "colon3o",
+                  "bundleIdentifier": "com.iop4684.colon3o",
+                  "developerName": "iop4684",
+                  "subtitle": "Soulseek music player",
+                  "localizedDescription": "A personal modification of colon3 (AmineWallah/colon3).",
+                  "iconURL": f"https://raw.githubusercontent.com/{repo}/{sha}/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+                  "tintColor": "#E5484D",
+                  "category": "entertainment",
+                  "appPermissions": {"entitlements": [], "privacy": {}},
+                  "versions": [{
+                      "version": os.environ["VERSION"],
+                      "buildVersion": os.environ["BUILD"],
+                      "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      "localizedDescription": f"Build {os.environ['BUILD']} ({sha[:7]}): {message}",
+                      "downloadURL": f"{base}/colon3o.ipa",
+                      "size": os.path.getsize("colon3o.ipa"),
+                      "minOSVersion": "18.0",
+                  }],
+              }],
+              "news": [],
+          }
+          with open("altsource.json", "w") as f:
+              json.dump(source, f, indent=2, ensure_ascii=False)
+          PY
+          cat altsource.json
+
       - name: Publish as the branch's latest release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,12 +165,15 @@ jobs:
           notes="Build $BUILD of colon3o $VERSION ($CHANNEL), from ${GITHUB_SHA:0:7}: $message
 
           Install: download colon3o.ipa below, or give LiveContainer / SideStore this link:
-          https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/colon3o.ipa"
+          https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/colon3o.ipa
+
+          Or add this source once (SideStore, LiveContainer's Sources tab) to get each build as an update:
+          https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/altsource.json"
           args=()
           if [ "$CHANNEL" = beta ]; then args+=(--prerelease); fi
           # Replace the previous build: one release per branch, always the newest.
           gh release delete "$tag" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
-          gh release create "$tag" colon3o.ipa \
+          gh release create "$tag" colon3o.ipa altsource.json \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "colon3o $VERSION $CHANNEL (build $BUILD)" \
