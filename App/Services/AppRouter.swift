@@ -55,7 +55,6 @@ enum ImportKind {
     }
 }
 
-/// "Find Lyrics…": search LRCLIB by hand for one song.
 /// Picking a translation on LyricsTranslate for a song; `lines` are its lyrics' lines, to match against.
 struct TranslationSearchRequest: Identifiable {
     let id = UUID()
@@ -63,6 +62,7 @@ struct TranslationSearchRequest: Identifiable {
     let lines: [String]
 }
 
+/// "Find Lyrics…": search LRCLIB by hand for one song.
 struct LyricsSearchRequest: Identifiable {
     let id = UUID()
     let track: Track
