@@ -329,19 +329,20 @@ actor LyricsService {
         // "-romaji5": saved since UtaTime was added (and fixed), so songs looked up before get UtaTime too.
         // "-romaji11": Musixmatch's romaji and translation used as they are when it has both.
         // "-romaji12": lines only marked as carrying on when the next line really does.
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji12.json")
+        // "-romaji13": a partial Musixmatch translation gives way to a fuller one.
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji13.json")
     }
 
     private var removedOldRomanizationFiles = false
 
-    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji11.json"), once.
+    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji12.json"), once.
     private func removeOldRomanizationFiles() {
         guard !removedOldRomanizationFiles else { return }
         removedOldRomanizationFiles = true
         let folder = directory
         Task.detached(priority: .background) {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|10|11)?\.json$"#))
+            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|1[0-2])?\.json$"#))
             var removed = 0
             for name in names where old?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
                 if (try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))) != nil { removed += 1 }
@@ -369,11 +370,13 @@ actor LyricsService {
                                              romajiPick: romajiPick)
         // LyricsTranslate picked for this song, or no site had a translation: the one you picked
         // there, if it fits these lyrics.
-        if pick == .lyricsTranslate || (pick == nil && result.translation.isEmpty), let data = try? Data(contentsOf: manualTranslationFile(cacheKey)),
+        let sung = max(lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0 != "♪" }.count, 1)
+        let partial = Double(result.translation.count) / Double(sung) < 0.8
+        if pick == .lyricsTranslate || (pick == nil && partial), let data = try? Data(contentsOf: manualTranslationFile(cacheKey)),
            let manual = try? JSONDecoder().decode(ManualTranslation.self, from: data) {
             let ids = Set(lines.enumerated().map { UtaTime.lineID($0.offset, $0.element) })
             let fitting = manual.translation.filter { ids.contains($0.key) }
-            if !fitting.isEmpty || pick == .lyricsTranslate {
+            if pick == .lyricsTranslate || fitting.count > result.translation.count {
                 result.translation = fitting
                 result.continues = manual.continues.intersection(ids)
                 result.translationSource = fitting.isEmpty ? nil : manual.source
@@ -465,7 +468,11 @@ actor LyricsService {
         let japanese = lines.filter(Romaji.containsJapanese).map(Musixmatch.key).filter { !$0.isEmpty }
         let wantsUtaTimeRomaji = romajiPick == .utaTime || romajiPick == nil
         let missingRomaji = wantsUtaTimeRomaji && japanese.contains { result.lines[$0] == nil }
-        let wantsUtaTimeTranslation = pick == .utaTime || (pick == nil && result.translation.isEmpty)
+        // A Musixmatch translation that covers only part of the song (some are left half done,
+        // e.g. 4 lines of 35) doesn't stop UtaTime's from being looked up; the fuller one is used.
+        let sung = max(lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0 != "♪" }.count, 1)
+        let musixmatchCoverage = Double(result.translation.count) / Double(sung)
+        let wantsUtaTimeTranslation = pick == .utaTime || (pick == nil && musixmatchCoverage < 0.8)
         if !japanese.isEmpty, missingRomaji || wantsUtaTimeTranslation {
             switch await UtaTime.romanized(title: title, artist: artist, lines: lines) {
             case let .found(utaTime):
@@ -473,7 +480,8 @@ actor LyricsService {
                 if wantsUtaTimeRomaji { result.lines.merge(utaTime.romaji) { musixmatch, _ in musixmatch } }
                 result.romajiFromUtaTime = result.lines.count > before
                 // Its translation (and the lines it joins into one block) only when Musixmatch has none.
-                if wantsUtaTimeTranslation, !utaTime.translation.isEmpty {
+                if wantsUtaTimeTranslation, !utaTime.translation.isEmpty,
+                   pick == .utaTime || utaTime.translation.count > result.translation.count {
                     result.translation = utaTime.translation
                     result.continues = utaTime.continues
                     result.translationSource = "UtaTime"
