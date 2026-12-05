@@ -670,7 +670,7 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    static let importableTypes: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff, .folder]
+    nonisolated static let importableTypes: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff, .folder]
         + [UTType(filenameExtension: "flac"), UTType(filenameExtension: "lrc")].compactMap { $0 }
 }
 

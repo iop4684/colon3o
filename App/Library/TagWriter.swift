@@ -138,7 +138,7 @@ enum TagWriter {
             try output.write(contentsOf: chunk)
             remaining -= UInt64(chunk.count)
         }
-        if let length, remaining > 0 { throw TagWriteError.unreadable }
+        if length != nil, remaining > 0 { throw TagWriteError.unreadable }
     }
 
     static func be32(_ value: Int) -> [UInt8] {

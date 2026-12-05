@@ -643,28 +643,3 @@ struct LibraryView: View {
         }
     }
 }
-
-
-/// A one-direction UIKit swipe that fires alongside other gestures (the scroll view's pan).
-struct SideSwipe: UIGestureRecognizerRepresentable {
-    let direction: UISwipeGestureRecognizer.Direction
-    let action: () -> Void
-
-    func makeUIGestureRecognizer(context: Context) -> UISwipeGestureRecognizer {
-        let recognizer = UISwipeGestureRecognizer()
-        recognizer.direction = direction
-        recognizer.delegate = context.coordinator
-        return recognizer
-    }
-
-    func handleUIGestureRecognizerAction(_ recognizer: UISwipeGestureRecognizer, context: Context) {
-        if recognizer.state == .ended { action() }
-    }
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-    }
-}

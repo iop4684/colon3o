@@ -29,8 +29,7 @@ enum FileProtection {
             var changed = 0, failed = 0
             for folder in folders {
                 apply(to: folder, changed: &changed, failed: &failed)
-                guard walkAll, let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil) else { continue }
-                for case let url as URL in walker { apply(to: url, changed: &changed, failed: &failed) }
+                if walkAll { walk(folder, changed: &changed, failed: &failed) }
             }
             Diagnostics.shared.detail("File protection: \(changed) items set readable while locked, \(failed) failed"
                                    + (walkAll ? " (full pass)" : ""), category: "app")
@@ -38,6 +37,12 @@ enum FileProtection {
                 await MainActor.run { UserDefaults.standard.set(true, forKey: doneKey) }
             }
         }
+    }
+
+    /// Everything inside a folder (a plain function: the enumerator can't be iterated in async code).
+    private static func walk(_ folder: URL, changed: inout Int, failed: inout Int) {
+        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil) else { return }
+        for case let url as URL in walker { apply(to: url, changed: &changed, failed: &failed) }
     }
 
     private static func apply(to url: URL, changed: inout Int, failed: inout Int) {

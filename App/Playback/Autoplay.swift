@@ -92,7 +92,7 @@ final class AutoplayRecommender {
         }
     }
 
-    private static let perArtistLimit = 3
+    nonisolated private static let perArtistLimit = 3
     /// Similar artists whose top tracks are fetched per batch, to find songs to download.
     private static let topTrackLookups = 4
 

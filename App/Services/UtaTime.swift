@@ -44,7 +44,7 @@ enum UtaTime {
         guard lines.contains(where: Romaji.containsJapanese) else { return nil }
         // The song is found on the artist's page. (The site's search is run by script, not a page.)
         for path in try await fromArtistPage(title: title, artist: artist).prefix(5) {
-            guard let html = try await page(URL(string: base + "/global" + path)!) else {
+            guard let url = URL(string: base + "/global" + path), let html = try await page(url) else {
                 log("no romaji page for \(path)")
                 continue
             }
@@ -204,9 +204,16 @@ enum UtaTime {
 
     private static func firstIndex(of needle: [Character], in haystack: [Character], from start: Int) -> Int? {
         guard !needle.isEmpty, needle.count <= haystack.count, start <= haystack.count - needle.count else { return nil }
+        let first = needle[0], last = haystack.count - needle.count
         var index = start
-        while index <= haystack.count - needle.count {
-            if haystack[index] == needle[0], Array(haystack[index..<(index + needle.count)]) == needle { return index }
+        outer: while index <= last {
+            if haystack[index] == first {
+                for offset in 1..<needle.count where haystack[index + offset] != needle[offset] {
+                    index += 1
+                    continue outer
+                }
+                return index
+            }
             index += 1
         }
         return nil
@@ -215,9 +222,13 @@ enum UtaTime {
     /// Song page paths for this title from the artist's page, whose address is guessed from the
     /// artist's name in romaji (ヨルシカ → /lyrics/yorushika/), in both name orders.
     private static func fromArtistPage(title: String, artist: String) async throws -> [String] {
+        // The main artist only ("ヨルシカ, suis" or "A feat. B" → the first).
+        let main = artist.components(separatedBy: CharacterSet(charactersIn: ",、&＆/／×"))
+            .first?.components(separatedBy: " feat").first?.components(separatedBy: " ft.").first?
+            .trimmingCharacters(in: .whitespaces) ?? artist
         var names: [String] = []
-        if artist.allSatisfy(\.isASCII) { names.append(artist) }
-        if let romaji = Romaji.of(artist) { names.append(romaji) }
+        if main.allSatisfy(\.isASCII) { names.append(main) }
+        if let romaji = Romaji.of(main) { names.append(romaji) }
         var slugs: [String] = []
         for name in names {
             let words = name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
@@ -228,7 +239,7 @@ enum UtaTime {
         let wanted = Musixmatch.key(title)
         guard !wanted.isEmpty else { return [] }
         for slug in slugs {
-            guard let html = try await page(URL(string: base + "/lyrics/\(slug)/")!) else { continue }
+            guard let html = try await artistPage(slug) else { continue }
             // Each song is a link to /lyrics/<slug>/<song>/ whose text includes its title.
             let pattern = #"<a[^>]+href=["'](?:https?://www\.utatime\.com)?(/lyrics/"# + NSRegularExpression.escapedPattern(for: slug)
                 + #"/[^/"']+/)["'][^>]*>(.*?)</a>"#
@@ -238,13 +249,27 @@ enum UtaTime {
                 guard let pathRange = Range(match.range(at: 1), in: html), let textRange = Range(match.range(at: 2), in: html) else { continue }
                 let path = String(html[pathRange]), text = Musixmatch.key(plainText(String(html[textRange])))
                 if path.hasSuffix("/english/") || text.isEmpty { continue }
-                if text == wanted { exact.append(path) } else if text.contains(wanted) { partial.append(path) }
+                // The tag's title may carry extras ("ヒッチコック (Remastered)"), or the site's may.
+                if text == wanted { exact.append(path) }
+                else if text.contains(wanted) || (text.count >= 2 && wanted.contains(text)) { partial.append(path) }
             }
             let found = Array(NSOrderedSet(array: exact + partial)) as? [String] ?? []
             log("artist page /lyrics/\(slug)/: \(found.isEmpty ? "no song titled \(title)" : found.joined(separator: ", "))")
             if !found.isEmpty { return found }
         }
         return []
+    }
+
+    /// Artist pages read this session, so a run of songs by one artist asks for it once.
+    private static let artistPages = NSCache<NSString, NSString>()
+
+    /// An artist's page, or nil when there's no artist at that address.
+    private static func artistPage(_ slug: String) async throws -> String? {
+        if let cached = artistPages.object(forKey: slug as NSString) { return cached.length == 0 ? nil : cached as String }
+        guard let url = URL(string: base + "/lyrics/\(slug)/") else { return nil }
+        let html = try await page(url)
+        artistPages.setObject((html ?? "") as NSString, forKey: slug as NSString)
+        return html
     }
 
     /// The lines of one block of a /global/ page (#Romaji, #Original, #English): its

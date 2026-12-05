@@ -216,7 +216,7 @@ actor ArtworkStore {
             upgrading.insert(key)
             Task {
                 let apple = await self.online(query: query, entity: entity, cacheKey: key, expect: expect)
-                await self.finishUpgrade(key, own: own, apple: apple)
+                self.finishUpgrade(key, own: own, apple: apple)
             }
         }
         return own
