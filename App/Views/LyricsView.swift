@@ -324,7 +324,7 @@ struct LyricsView: View {
     /// Which sources were used in the end for the romaji and the translation.
     private static func note(for human: HumanRomaji) -> String {
         let romaji = switch (human.fromMusixmatch, human.romajiFromUtaTime) {
-        case (true, true): "Musixmatch + UtaTime"
+        case (true, true): "UtaTime + Musixmatch"
         case (true, false): "Musixmatch"
         case (false, true): "UtaTime"
         case (false, false): "App Reading"

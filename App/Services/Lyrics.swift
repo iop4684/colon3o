@@ -39,15 +39,15 @@ enum LyricsSource: String, CaseIterable {
     case lrclib = "LRCLIB"
 }
 
-/// Where a song's translation comes from, when picked by hand (automatic: Musixmatch's, else
-/// UtaTime's, else one picked on LyricsTranslate).
+/// Where a song's translation comes from, when picked by hand (automatic: UtaTime's, else
+/// Musixmatch's, else one picked on LyricsTranslate).
 enum TranslationSource: String, CaseIterable {
     case musixmatch = "Musixmatch"
     case utaTime = "UtaTime"
     case lyricsTranslate = "LyricsTranslate"
 }
 
-/// Where a song's romaji comes from, when picked by hand (automatic: Musixmatch's, with UtaTime's
+/// Where a song's romaji comes from, when picked by hand (automatic: UtaTime's, with Musixmatch's
 /// for lines it lacks, and this app's own reading for the rest).
 enum RomajiSource: String, CaseIterable {
     case musixmatch = "Musixmatch"
@@ -330,20 +330,20 @@ actor LyricsService {
         // "-romaji11": Musixmatch's romaji and translation used as they are when it has both.
         // "-romaji12": lines only marked as carrying on when the next line really does.
         // "-romaji13": a partial Musixmatch translation gives way to a fuller one.
-        // "-romaji14": Musixmatch's other entries of the song tried when the matched one is thin.
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji14.json")
+        // "-romaji15": UtaTime first for romaji and translation, Musixmatch filling in.
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji15.json")
     }
 
     private var removedOldRomanizationFiles = false
 
-    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji13.json"), once.
+    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji14.json"), once.
     private func removeOldRomanizationFiles() {
         guard !removedOldRomanizationFiles else { return }
         removedOldRomanizationFiles = true
         let folder = directory
         Task.detached(priority: .background) {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|1[0-3])?\.json$"#))
+            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|1[0-4])?\.json$"#))
             var removed = 0
             for name in names where old?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
                 if (try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))) != nil { removed += 1 }
@@ -451,53 +451,53 @@ actor LyricsService {
                                    category: "lyrics")
             complete = false
         } }
-        // Musixmatch's translation, line by line (its lines are matched by their text, which is
-        // exact when the lyrics shown are Musixmatch's own).
-        if pick != .utaTime {
-            for (index, line) in lines.enumerated() {
-                if let text = musixmatchTranslation[Musixmatch.key(line)] { result.translation[UtaTime.lineID(index, line)] = text }
-            }
-            // Covering under half the song it's a stray few lines, not a translation (unless you
-            // picked Musixmatch): left out, so UtaTime or LyricsTranslate can fill in.
-            let sungLines = max(lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0 != "♪" }.count, 1)
-            if pick == nil, Double(result.translation.count) / Double(sungLines) < 0.5 { result.translation = [:] }
-            if !result.translation.isEmpty { result.translationSource = "Musixmatch" }
+        // UtaTime comes first for both romaji and translation (people's readings chosen per song);
+        // Musixmatch fills in what it doesn't have, and this app's reading the rest.
+        let musixmatchRomaji = romajiPick == .utaTime || romajiPick == .reading ? [:] : result.lines
+        result.lines = [:]
+        result.fromMusixmatch = false
+        var musixmatchLines: [String: String] = [:]  // By UtaTime.lineID.
+        for (index, line) in lines.enumerated() {
+            if let text = musixmatchTranslation[Musixmatch.key(line)] { musixmatchLines[UtaTime.lineID(index, line)] = text }
         }
-        // Romaji picked by hand: only Musixmatch's, only UtaTime's, or none (this app's reading).
-        if romajiPick == .utaTime || romajiPick == .reading {
-            result.lines = [:]
-            result.fromMusixmatch = false
-        }
-        // UtaTime only fills in what Musixmatch is missing: romaji for some Japanese lines, or a
-        // translation. When Musixmatch has both, they're used as they are.
-        let japanese = lines.filter(Romaji.containsJapanese).map(Musixmatch.key).filter { !$0.isEmpty }
-        let wantsUtaTimeRomaji = romajiPick == .utaTime || romajiPick == nil
-        let missingRomaji = wantsUtaTimeRomaji && japanese.contains { result.lines[$0] == nil }
-        // A Musixmatch translation that covers only part of the song (some are left half done,
-        // e.g. 4 lines of 35) doesn't stop UtaTime's from being looked up; the fuller one is used.
         let sung = max(lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0 != "♪" }.count, 1)
-        let musixmatchCoverage = Double(result.translation.count) / Double(sung)
-        let wantsUtaTimeTranslation = pick == .utaTime || (pick == nil && musixmatchCoverage < 0.8)
-        if !japanese.isEmpty, missingRomaji || wantsUtaTimeTranslation {
+        // Covering under half the song, Musixmatch's is a stray few lines, not a translation
+        // (unless you picked it).
+        let musixmatchUsable = pick == .musixmatch || Double(musixmatchLines.count) / Double(sung) >= 0.5
+
+        let japanese = lines.filter(Romaji.containsJapanese).map(Musixmatch.key).filter { !$0.isEmpty }
+        let wantsUtaTimeRomaji = romajiPick == nil || romajiPick == .utaTime
+        let wantsUtaTimeTranslation = pick == nil || pick == .utaTime
+        var utaTimeRomaji: [String: String] = [:]
+        if !japanese.isEmpty, wantsUtaTimeRomaji || wantsUtaTimeTranslation {
             switch await UtaTime.romanized(title: title, artist: artist, lines: lines) {
             case let .found(utaTime):
-                let before = result.lines.count
-                if wantsUtaTimeRomaji { result.lines.merge(utaTime.romaji) { musixmatch, _ in musixmatch } }
-                result.romajiFromUtaTime = result.lines.count > before
-                // Its translation (and the lines it joins into one block) only when Musixmatch has none.
-                if wantsUtaTimeTranslation, !utaTime.translation.isEmpty,
-                   pick == .utaTime || utaTime.translation.count > result.translation.count {
+                result.utaTime = .found
+                if wantsUtaTimeRomaji { utaTimeRomaji = utaTime.romaji }
+                if wantsUtaTimeTranslation, !utaTime.translation.isEmpty {
                     result.translation = utaTime.translation
-                    result.continues = utaTime.continues
+                    result.continues = utaTime.continues  // The lines it joins into one block.
                     result.translationSource = "UtaTime"
                 }
-                result.utaTime = result.lines.count > before || result.translationSource == "UtaTime" ? .found : .notFound
             case .notFound:
                 result.utaTime = .notFound
             case .unreachable:
                 result.utaTime = .unreachable
                 complete = false
             }
+        }
+        // Romaji: UtaTime's, then Musixmatch's for lines it lacks.
+        result.lines = utaTimeRomaji
+        result.romajiFromUtaTime = !utaTimeRomaji.isEmpty
+        for (key, text) in musixmatchRomaji where result.lines[key] == nil {
+            result.lines[key] = text
+            result.fromMusixmatch = true
+        }
+        // Translation: Musixmatch's when UtaTime has none (or you picked Musixmatch).
+        if result.translation.isEmpty, pick != .utaTime, musixmatchUsable, !musixmatchLines.isEmpty {
+            result.translation = musixmatchLines
+            result.continues = []
+            result.translationSource = "Musixmatch"
         }
         return (result, complete)
     }
