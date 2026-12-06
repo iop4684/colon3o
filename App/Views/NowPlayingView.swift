@@ -147,6 +147,10 @@ struct NowPlayingView: View {
             findOnLyricsTranslate: {
                 guard let lines = lyricsCredit?.japaneseLines, !lines.isEmpty else { return }
                 router.findTranslation(for: track, lines: lines)
+            },
+            findRomajiOnLyricsTranslate: {
+                guard let lines = lyricsCredit?.japaneseLines, !lines.isEmpty else { return }
+                router.findTranslation(for: track, lines: lines, kind: .romaji)
             })
             .equatable()
     }
@@ -1040,6 +1044,7 @@ struct LyricsOptionsButton: View, Equatable {
     let pickTranslation: (TranslationSource?) -> Void
     let pickRomaji: (RomajiSource?) -> Void
     let findOnLyricsTranslate: () -> Void
+    let findRomajiOnLyricsTranslate: () -> Void
 
     @AppStorage(LyricsView.romajiKey) private var showRomaji = true
     @AppStorage(LyricsView.translationKey) private var showTranslation = true
@@ -1076,9 +1081,12 @@ struct LyricsOptionsButton: View, Equatable {
                         Label("Translation Source", systemImage: "translate")
                     }
                     .pickerStyle(.menu)
-                    Picker(selection: Binding(get: { romajiSource }, set: { pickRomaji($0) })) {
+                    Picker(selection: Binding(get: { romajiSource }, set: { source in
+                        if source == .lyricsTranslate { findRomajiOnLyricsTranslate() } else { pickRomaji(source) }
+                    })) {
                         Text("Auto").tag(RomajiSource?.none)
-                        ForEach(RomajiSource.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                        ForEach(RomajiSource.allCases.filter { $0 != .lyricsTranslate }, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                        Label("LyricsTranslate\u{2026}", systemImage: "globe").tag(Optional(RomajiSource.lyricsTranslate))
                     } label: {
                         Label("Romaji Source", systemImage: "character.textbox")
                     }

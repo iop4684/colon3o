@@ -54,6 +54,8 @@ enum RomajiSource: String, CaseIterable {
     case utaTime = "UtaTime"
     /// This app's own reading only.
     case reading = "App Reading"
+    /// A transliteration you picked on LyricsTranslate (saved per song).
+    case lyricsTranslate = "LyricsTranslate"
 }
 
 /// A translation you picked by hand on LyricsTranslate, kept apart from the looked-up romaji so
@@ -91,6 +93,8 @@ struct HumanRomaji: Codable, Equatable {
     var fromMusixmatch = false
     /// Whether some lines' romaji came from UtaTime.
     var romajiFromUtaTime = false
+    /// Whether the romaji is a transliteration you picked on LyricsTranslate.
+    var romajiFromLyricsTranslate = false
     var utaTime: UtaTimeCheck = .notNeeded
     /// Which lyrics this was made for (`fingerprint(_:)`), so a saved result for other lyrics
     /// (picked by hand, imported, looked up again) is never used.
@@ -368,7 +372,18 @@ actor LyricsService {
                    romajiFrom romajiPick: RomajiSource? = nil) async -> HumanRomaji {
         var result = await lookedUpRomanized(cacheKey: cacheKey, title: title, artist: artist, album: album,
                                              duration: duration, lines: lines, pick: pick == .lyricsTranslate ? nil : pick,
-                                             romajiPick: romajiPick)
+                                             romajiPick: romajiPick == .lyricsTranslate ? nil : romajiPick)
+        // A transliteration picked on LyricsTranslate: its lines replace the looked-up ones (the
+        // rest keep them).
+        if romajiPick == .lyricsTranslate, let data = try? Data(contentsOf: manualRomajiFile(cacheKey)),
+           let manual = try? JSONDecoder().decode([String: String].self, from: data) {
+            let keys = Set(lines.map(Musixmatch.key))
+            let fitting = manual.filter { keys.contains($0.key) }
+            if !fitting.isEmpty {
+                result.lines.merge(fitting) { _, picked in picked }
+                result.romajiFromLyricsTranslate = true
+            }
+        }
         // LyricsTranslate picked for this song, or no site had a translation: the one you picked
         // there, if it fits these lyrics.
         let sung = max(lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0 != "♪" }.count, 1)
@@ -393,6 +408,18 @@ actor LyricsService {
         }
         Diagnostics.shared.log("Lyrics: saved a \(translation.source) translation (\(translation.translation.count) lines)",
                                category: "lyrics")
+    }
+
+    /// Keeps a transliteration picked by hand for a song (by original line), replacing an earlier one.
+    func saveRomaji(_ romaji: [String: String], cacheKey: String) {
+        if let data = try? JSONEncoder().encode(romaji) {
+            try? data.write(to: manualRomajiFile(cacheKey), options: .atomic)
+        }
+        Diagnostics.shared.log("Lyrics: saved a LyricsTranslate transliteration (\(romaji.count) lines)", category: "lyrics")
+    }
+
+    private func manualRomajiFile(_ cacheKey: String) -> URL {
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-transliteration.json")
     }
 
     private func manualTranslationFile(_ cacheKey: String) -> URL {

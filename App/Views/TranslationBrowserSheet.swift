@@ -79,7 +79,8 @@ struct TranslationBrowserSheet: View {
                         Button { browser.webView.goForward() } label: { Image(systemName: "chevron.forward") }
                             .disabled(!browser.canGoForward)
                         Spacer()
-                        Text("Open a translation, then tap Use This")
+                        Text(request.kind == .romaji ? "Open the transliteration, then tap Use This"
+                                                     : "Open a translation, then tap Use This")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -100,6 +101,25 @@ struct TranslationBrowserSheet: View {
         }
     }
 
+    /// The transliteration on the page shown, kept as the song's romaji if it fits its lyrics.
+    private func useRomaji(_ page: LyricsTranslate.Page) async {
+        let lines = request.lines
+        let result = await Task.detached(priority: .userInitiated) {
+            UtaTime.lineUp(japanese: page.japanese, romaji: page.translation, to: lines)
+        }.value
+        let share = result.total == 0 ? 0 : Double(result.matched) / Double(result.total)
+        Diagnostics.shared.log("Lyrics: LyricsTranslate transliteration \(browser.webView.url?.path ?? "?"): "
+                               + "\(result.matched) of \(result.total) song lines match", category: "lyrics")
+        guard share >= 0.5, !result.romaji.isEmpty else {
+            problem = "Only \(result.matched) of \(result.total) lines match this song's lyrics, so it may be another song or version."
+            return
+        }
+        await LyricsService.shared.saveRomaji(result.romaji, cacheKey: request.track.id)
+        LyricsPreferences.shared.setRomajiSource(.lyricsTranslate, for: request.track.id)
+        router.lyricsChanged()
+        dismiss()
+    }
+
     /// Reads the translation on the page shown and keeps it for the song if it fits its lyrics.
     private func use() async {
         working = true
@@ -110,7 +130,23 @@ struct TranslationBrowserSheet: View {
             return
         }
         guard page.error == nil, !page.japanese.isEmpty else {
-            problem = "Open one of the song's translations first: the page with the lyrics and the translation side by side."
+            problem = request.kind == .romaji
+                ? "Open the song's transliteration first: the page with the lyrics and the romaji side by side."
+                : "Open one of the song's translations first: the page with the lyrics and the translation side by side."
+            return
+        }
+        // A transliteration page's address ends in "-transliteration"; anything else is a translation.
+        let isTransliteration = browser.webView.url?.path.localizedCaseInsensitiveContains("transliteration") == true
+        if request.kind == .romaji {
+            guard isTransliteration else {
+                problem = "This is a translation. For romaji, open the song's transliteration (its address ends in \"-transliteration\")."
+                return
+            }
+            await useRomaji(page)
+            return
+        }
+        guard !isTransliteration else {
+            problem = "This is a transliteration (romaji). Pick it from the Romaji source instead, or open a translation here."
             return
         }
         // Off the main thread: matching every line against the page's text can take a moment on long songs.

@@ -57,9 +57,11 @@ enum ImportKind {
 
 /// Picking a translation on LyricsTranslate for a song; `lines` are its lyrics' lines, to match against.
 struct TranslationSearchRequest: Identifiable {
+    enum Kind { case translation, romaji }
     let id = UUID()
     let track: Track
     let lines: [String]
+    var kind: Kind = .translation
 }
 
 /// "Find Lyrics…": search LRCLIB by hand for one song.
@@ -146,8 +148,8 @@ final class AppRouter: ObservableObject {
     func importArtworkFile(for target: ArtworkTarget) { presentImporter(.artwork(target)) }
     func importBackupFile() { presentImporter(.backup) }
     func findLyrics(for track: Track) { lyricsSearch = LyricsSearchRequest(track: track) }
-    func findTranslation(for track: Track, lines: [String]) {
-        translationSearch = TranslationSearchRequest(track: track, lines: lines)
+    func findTranslation(for track: Track, lines: [String], kind: TranslationSearchRequest.Kind = .translation) {
+        translationSearch = TranslationSearchRequest(track: track, lines: lines, kind: kind)
     }
     func findCover(for target: ArtworkTarget) { coverSearch = CoverSearchRequest(target: target) }
     func pickArtworkPhoto(for target: ArtworkTarget) {

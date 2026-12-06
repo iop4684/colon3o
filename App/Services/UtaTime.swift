@@ -95,6 +95,14 @@ enum UtaTime {
         return (result.translation, result.continues, result.matched, result.total)
     }
 
+    /// Another site's romaji (Japanese lines with the romaji of each), lined up with the song's
+    /// lines like UtaTime's own, by original line (`Musixmatch.key`).
+    static func lineUp(japanese: [String], romaji: [String], to song: [String])
+        -> (romaji: [String: String], matched: Int, total: Int) {
+        let result = align(japanese: japanese, romaji: romaji, translation: nil, to: song)
+        return (result.romaji, result.matched, result.total)
+    }
+
     // MARK: Matching
 
     /// A line cut down to its letters and digits (the same as `Musixmatch.key`), with where each
