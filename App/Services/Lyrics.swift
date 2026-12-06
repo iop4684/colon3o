@@ -330,19 +330,20 @@ actor LyricsService {
         // "-romaji11": Musixmatch's romaji and translation used as they are when it has both.
         // "-romaji12": lines only marked as carrying on when the next line really does.
         // "-romaji13": a partial Musixmatch translation gives way to a fuller one.
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji13.json")
+        // "-romaji14": Musixmatch's other entries of the song tried when the matched one is thin.
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji14.json")
     }
 
     private var removedOldRomanizationFiles = false
 
-    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji12.json"), once.
+    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji13.json"), once.
     private func removeOldRomanizationFiles() {
         guard !removedOldRomanizationFiles else { return }
         removedOldRomanizationFiles = true
         let folder = directory
         Task.detached(priority: .background) {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|1[0-2])?\.json$"#))
+            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|1[0-3])?\.json$"#))
             var removed = 0
             for name in names where old?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
                 if (try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))) != nil { removed += 1 }
@@ -456,6 +457,10 @@ actor LyricsService {
             for (index, line) in lines.enumerated() {
                 if let text = musixmatchTranslation[Musixmatch.key(line)] { result.translation[UtaTime.lineID(index, line)] = text }
             }
+            // Covering under half the song it's a stray few lines, not a translation (unless you
+            // picked Musixmatch): left out, so UtaTime or LyricsTranslate can fill in.
+            let sungLines = max(lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0 != "♪" }.count, 1)
+            if pick == nil, Double(result.translation.count) / Double(sungLines) < 0.5 { result.translation = [:] }
             if !result.translation.isEmpty { result.translationSource = "Musixmatch" }
         }
         // Romaji picked by hand: only Musixmatch's, only UtaTime's, or none (this app's reading).

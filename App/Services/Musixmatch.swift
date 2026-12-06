@@ -92,8 +92,61 @@ actor Musixmatch {
             async let english = try? translations(commonTrack: commonTrack, into: "en")
             romanized = await romaji ?? [:]
             translated = await english ?? [:]
+            // The matched entry's romaji or translation can be left half done (TOA's
+            // ツギハギスタッカート: 2 junk lines of English) while another entry of the same song by
+            // the same artist has it whole (51 lines): look there when it covers under half.
+            let lines: [String] = switch lyrics {
+            case let .synced(synced): synced.map(\.text)
+            case let .plain(plain): plain
+            default: []
+            }
+            let distinct = Set(lines.map(Self.key).filter { !$0.isEmpty }).count
+            let thin = { (found: [String: String]) in Double(found.count) < Double(distinct) * 0.5 }
+            if distinct > 0, thin(translated) || thin(romanized) {
+                let better = await otherEntries(title: title, artist: artist, duration: duration, excluding: commonTrack,
+                                                needsTranslation: thin(translated), needsRomaji: thin(romanized),
+                                                language: language)
+                if better.translated.count > translated.count { translated = better.translated }
+                if better.romanized.count > romanized.count { romanized = better.romanized }
+            }
         }
         return Result(lyrics: lyrics, lrc: lrc, romanized: romanized, translated: translated)
+    }
+
+    /// The fullest romaji and translation among a few other entries of the same song by the same
+    /// artist (other releases, "feat." versions), found with Musixmatch's search.
+    private func otherEntries(title: String, artist: String, duration: Double, excluding commonTrack: String,
+                              needsTranslation: Bool, needsRomaji: Bool, language: String)
+        async -> (translated: [String: String], romanized: [String: String]) {
+        guard let message = try? await call("track.search", ["q_track": title, "q_artist": artist,
+                                                              "page_size": "8", "s_track_rating": "desc"]),
+              let list = (message["body"] as? [String: Any])?["track_list"] as? [[String: Any]]
+        else { return ([:], [:]) }
+        let candidates = list.compactMap { $0["track"] as? [String: Any] }.filter { track in
+            guard let id = (track["commontrack_id"] as? Int).map(String.init), id != commonTrack,
+                  (track["has_lyrics"] as? Int) == 1,
+                  let name = track["track_name"] as? String, Self.titlesMatch(name, title) else { return false }
+            // Same length, give or take: a different song or a long remix is left out.
+            if duration > 0, let length = track["track_length"] as? Int, length > 0, abs(Double(length) - duration) > 15 {
+                return false
+            }
+            return true
+        }.prefix(3)
+        var best: (translated: [String: String], romanized: [String: String]) = ([:], [:])
+        for track in candidates {
+            guard let id = (track["commontrack_id"] as? Int).map(String.init) else { continue }
+            if needsTranslation, let found = try? await translations(commonTrack: id, into: "en"), found.count > best.translated.count {
+                best.translated = found
+            }
+            if needsRomaji, let found = try? await romanization(commonTrack: id, language: language), found.count > best.romanized.count {
+                best.romanized = found
+            }
+        }
+        if !best.translated.isEmpty || !best.romanized.isEmpty {
+            Diagnostics.shared.log("Musixmatch: \(artist) – \(title): used another entry's "
+                                   + "translation (\(best.translated.count)) / romaji (\(best.romanized.count))", category: "lyrics")
+        }
+        return best
     }
 
     /// `[{"ts": 12.3, "te": 15.1, "l": [{"c": "word", "o": 0.0}, {"c": " ", "o": 0.4}, …], "x": "line"}, …]`
@@ -154,7 +207,18 @@ actor Musixmatch {
                   let romanized = translation["description"] as? String,
                   !romanized.trimmingCharacters(in: .whitespaces).isEmpty
             else { continue }
-            result[Self.key(original)] = romanized.trimmingCharacters(in: .whitespacesAndNewlines)
+            var text = romanized.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Some romanizers write a trailing "･･･" or "…" as a stray "u" ("itai kana u").
+            if language.hasPrefix("r"), text.hasSuffix(" u"),
+               original.trimmingCharacters(in: .whitespaces).last.map({ "･・…．.".contains($0) }) == true {
+                text = String(text.dropLast(2))
+            }
+            result[Self.key(original)] = text
+            // Some entries write readings in brackets after the kanji (気（き）づかない): matched
+            // without them too, so they still meet the lyrics' plain lines.
+            let plain = original.replacingOccurrences(of: #"[（(][\p{Hiragana}\p{Katakana}ー]+[）)]"#, with: "",
+                                                      options: .regularExpression)
+            if plain != original, result[Self.key(plain)] == nil { result[Self.key(plain)] = text }
         }
         return result
     }
