@@ -20,6 +20,9 @@ enum LyricsTranslate {
         var japanese: [String] = []
         /// The translated line for each Japanese line ("" when it has none).
         var translation: [String] = []
+        /// Whether the page's other side is romaji: its title, heading or address says
+        /// transliteration, romanization or romaji (the site uses all three).
+        var romanized = false
         var error: String?
     }
 
@@ -30,7 +33,7 @@ enum LyricsTranslate {
       const label = e => ((e.className || '').match(/\\bll-\\d+-\\d+\\b/) || [])[0];
       const original = document.querySelector('#original-lyrics');
       const translated = document.querySelector('#translation-body');
-      if (!original || !translated) return JSON.stringify({error: 'notTranslation'});
+      if (!original || !translated) return JSON.stringify({japanese: [], translation: [], romanized: false, error: 'notTranslation'});
       const byLabel = {};
       translated.querySelectorAll('[class*="ll-"]').forEach(e => { const l = label(e); if (l) byLabel[l] = e.innerText.trim(); });
       const japanese = [], translation = [];
@@ -38,7 +41,9 @@ enum LyricsTranslate {
         const l = label(e); if (!l) return;
         japanese.push(e.innerText.trim()); translation.push(byLabel[l] || '');
       });
-      return JSON.stringify({japanese, translation});
+      const heading = (document.querySelector('h1') || {}).textContent || '';
+      const romanized = /translit|romaniz|romaji/i.test(document.title + ' ' + heading + ' ' + location.pathname);
+      return JSON.stringify({japanese, translation, romanized});
     })()
     """
 }
@@ -135,11 +140,10 @@ struct TranslationBrowserSheet: View {
                 : "Open one of the song's translations first: the page with the lyrics and the translation side by side."
             return
         }
-        // A transliteration page's address ends in "-transliteration"; anything else is a translation.
-        let isTransliteration = browser.webView.url?.path.localizedCaseInsensitiveContains("transliteration") == true
+        let isTransliteration = page.romanized
         if request.kind == .romaji {
             guard isTransliteration else {
-                problem = "This is a translation. For romaji, open the song's transliteration (its address ends in \"-transliteration\")."
+                problem = "This is a translation. For romaji, open the song's romanization or transliteration."
                 return
             }
             await useRomaji(page)
