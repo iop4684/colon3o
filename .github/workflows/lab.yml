@@ -8,4 +8,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pip install playwright && python3 -m playwright install --with-deps webkit
-      - run: python3 lt.py
+      - run: python3 lt.py https://lyricstranslate.com/en/yoru-ni-kakeru-yoru-ni-kakeru.html-1 https://lyricstranslate.com/en/yoru-ni-kakeru-night.html

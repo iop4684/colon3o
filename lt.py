@@ -23,10 +23,8 @@ with sync_playwright() as p:
         print('==', u, r.status if r else None, pg.title())
     go('https://lyricstranslate.com/en/site-search?query=YOASOBI%20%E5%A4%9C%E3%81%AB%E9%A7%86%E3%81%91%E3%82%8B')
     links = pg.eval_on_selector_all('a[href]', 'as => as.map(a => [a.href, a.innerText.trim().slice(0,60)])')
-    for l in links:
-        if 'lyrics' in l[0] or 'transl' in l[0]: print('L', l)
     urls = list(sys.argv[1:])
-    song = [l[0] for l in links if l[0].endswith('lyrics.html')]
+    song = []
     if song:
         go(song[0])
         tl = pg.eval_on_selector_all('a[href]', 'as => as.map(a => [a.href, a.innerText.trim().slice(0,60)])')
@@ -39,6 +37,8 @@ with sync_playwright() as p:
         go(u)
         print(pg.evaluate(DIAG))
         print('READ', pg.evaluate(READ)[:1500])
+        html = pg.evaluate("(() => { const e = [...document.querySelectorAll('div,section')].find(d => /Yoru ni kakeru|\u6c88\u3080/.test(d.innerText||'') && d.querySelectorAll('*').length < 400 && /\u6c88\u3080\u3088\u3046\u306b/.test(d.innerText)); return e ? e.outerHTML.slice(0, 6000) : 'none'; })()")
+        print('HTML', html)
         tl = pg.eval_on_selector_all('a[href]', 'as => as.map(a => [a.href, a.innerText.trim().slice(0,60)])')
         for l in tl:
             if re.search(r'romaj|translit|romaniz', l[0] + l[1], re.I): print('T', l)
