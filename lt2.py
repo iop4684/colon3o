@@ -13,14 +13,10 @@ with sync_playwright() as p:
     pg.goto('https://lyricstranslate.com/en/yoasobi-yoru-ni-kakeru-lyrics.html', wait_until='domcontentloaded', timeout=60000)
     pg.wait_for_timeout(5000)
     dump('song page')
-    print('BODY', pg.evaluate("(document.querySelector('.translate__body')||{outerHTML:'none'}).outerHTML.replace(/<div class=\"ll-[\\s\\S]*?<\\/div>/g,'').slice(0,5000)"))
-    print('SELECTS', pg.evaluate("JSON.stringify([...document.querySelectorAll('select, [data-panel], .translate__lang, [class*=dropdown], [class*=select]')].slice(0,30).map(e => e.tagName+'.'+e.className+'#'+e.id+' '+(e.innerText||'').replace(/\\s+/g,' ').slice(0,120)))"))
-    # Try choosing the romaji translation through any visible picker.
-    try:
-        opts = pg.evaluate("JSON.stringify([...document.querySelectorAll('a,li,option,button')].filter(e => /romaji|romaniz|translit/i.test(e.innerText||'')).slice(0,15).map(e => [e.tagName, e.className, e.getAttribute('href') || e.getAttribute('value') || e.getAttribute('data-nid') || '', (e.innerText||'').replace(/\\s+/g,' ').slice(0,80), [...e.attributes].map(a=>a.name+'='+a.value.slice(0,60)).join(' ')]))")
-        print('ROMAJI OPTS', opts)
-        el = pg.locator('[data-panel="translation"], .translate__block').nth(1)
-        print('PANEL2', el.evaluate("e => e.outerHTML.replace(/<div class=\"ll-[\\s\\S]*?<\\/div>/g,'').slice(0,3000)"))
-    except Exception as e:
-        print('ERR', e)
+    pg.click('.js-song-translit')
+    pg.wait_for_timeout(5000)
+    dump('after translit button')
+    print('TL', pg.evaluate("(document.querySelector('#song-transliteration')||{outerHTML:'none'}).outerHTML.slice(0,4000)"))
+    print('SB', pg.evaluate("(document.querySelector('#song-body')||{outerHTML:'none'}).outerHTML.slice(0,1500)"))
+    print('TBODY', pg.evaluate("(document.querySelector('.translate__body')||{outerHTML:'none'}).outerHTML.replace(/<lite-youtube[\\s\\S]*$/,'').length"))
     b.close()
