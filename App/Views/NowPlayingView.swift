@@ -1027,6 +1027,16 @@ struct LyricsTimingSheet: View {
     }
 }
 
+/// A row of a source picker in the lyrics menu: Auto, a source, or opening LyricsTranslate to pick
+/// there (never the current value, so choosing it always opens the site).
+enum MenuPick<Source: Hashable>: Hashable {
+    case auto
+    case source(Source)
+    case browse
+
+    init(_ source: Source?) { self = source.map(MenuPick.source) ?? .auto }
+}
+
 /// The button over the bottom right of the lyrics: the source of the lyrics, translation and
 /// romaji for this song, and romaji and translation on or off (at the bottom, nearest the button).
 /// Equatable on what it shows, so an open menu isn't rebuilt while the song plays.
@@ -1069,24 +1079,42 @@ struct LyricsOptionsButton: View, Equatable {
                     .pickerStyle(.menu)
                 }
                 if isJapanese {
-                    Picker(selection: Binding(get: { translationSource }, set: { source in
-                        if source == .lyricsTranslate { findOnLyricsTranslate() } else { pickTranslation(source) }
+                    // "LyricsTranslate…" has its own tag (`.browse`), so it opens the site even when
+                    // LyricsTranslate is already the pick, to swap in another translation.
+                    Picker(selection: Binding(get: { MenuPick(translationSource) }, set: { pick in
+                        switch pick {
+                        case .browse: findOnLyricsTranslate()
+                        case let .source(source): if source != .lyricsTranslate { pickTranslation(source) }
+                        case .auto: pickTranslation(nil)
+                        }
                     })) {
                         Text("Auto" + (translationSource == nil ? (translationShown.map { " (\($0))" } ?? " (none found)") : ""))
-                            .tag(TranslationSource?.none)
-                        Text("Musixmatch").tag(Optional(TranslationSource.musixmatch))
-                        Text("UtaTime").tag(Optional(TranslationSource.utaTime))
-                        Label("LyricsTranslate\u{2026}", systemImage: "globe").tag(Optional(TranslationSource.lyricsTranslate))
+                            .tag(MenuPick<TranslationSource>.auto)
+                        Text("Musixmatch").tag(MenuPick.source(TranslationSource.musixmatch))
+                        Text("UtaTime").tag(MenuPick.source(TranslationSource.utaTime))
+                        if translationSource == .lyricsTranslate {
+                            Text("LyricsTranslate").tag(MenuPick.source(TranslationSource.lyricsTranslate))
+                        }
+                        Label(translationSource == .lyricsTranslate ? "Pick Another on LyricsTranslate\u{2026}" : "LyricsTranslate\u{2026}",
+                              systemImage: "globe").tag(MenuPick<TranslationSource>.browse)
                     } label: {
                         Label("Translation Source", systemImage: "translate")
                     }
                     .pickerStyle(.menu)
-                    Picker(selection: Binding(get: { romajiSource }, set: { source in
-                        if source == .lyricsTranslate { findRomajiOnLyricsTranslate() } else { pickRomaji(source) }
+                    Picker(selection: Binding(get: { MenuPick(romajiSource) }, set: { pick in
+                        switch pick {
+                        case .browse: findRomajiOnLyricsTranslate()
+                        case let .source(source): if source != .lyricsTranslate { pickRomaji(source) }
+                        case .auto: pickRomaji(nil)
+                        }
                     })) {
-                        Text("Auto").tag(RomajiSource?.none)
-                        ForEach(RomajiSource.allCases.filter { $0 != .lyricsTranslate }, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
-                        Label("LyricsTranslate\u{2026}", systemImage: "globe").tag(Optional(RomajiSource.lyricsTranslate))
+                        Text("Auto").tag(MenuPick<RomajiSource>.auto)
+                        ForEach(RomajiSource.allCases.filter { $0 != .lyricsTranslate }, id: \.self) { Text($0.rawValue).tag(MenuPick.source($0)) }
+                        if romajiSource == .lyricsTranslate {
+                            Text("LyricsTranslate").tag(MenuPick.source(RomajiSource.lyricsTranslate))
+                        }
+                        Label(romajiSource == .lyricsTranslate ? "Pick Another on LyricsTranslate\u{2026}" : "LyricsTranslate\u{2026}",
+                              systemImage: "globe").tag(MenuPick<RomajiSource>.browse)
                     } label: {
                         Label("Romaji Source", systemImage: "character.textbox")
                     }

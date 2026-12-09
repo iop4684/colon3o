@@ -27,22 +27,35 @@ enum LyricsTranslate {
     }
 
     /// A translation page shows the original in #original-lyrics and the translation in
-    /// #translation-body, each line labelled ll-<verse>-<line> on both sides.
+    /// #translation-body. A song's own page shows the original in #song-body, and its
+    /// "transliteration" button (then Transliteration) fills #song-transliteration in place, without
+    /// leaving the page. Either way each line is labelled ll-<verse>-<line> on both sides.
     static let readScript = """
     (() => {
-      const label = e => ((e.className || '').match(/\\bll-\\d+-\\d+\\b/) || [])[0];
-      const original = document.querySelector('#original-lyrics');
-      const translated = document.querySelector('#translation-body');
-      if (!original || !translated) return JSON.stringify({japanese: [], translation: [], romanized: false, error: 'notTranslation'});
+      const label = e => ((e.getAttribute('class') || '').match(/\\bll-\\d+-\\d+\\b/) || [])[0];
+      const lines = e => e ? [...e.querySelectorAll('[class*="ll-"]')].filter(label) : [];
+      let original = document.querySelector('#original-lyrics');
+      let translated = document.querySelector('#translation-body');
+      let inline = false;
+      if (!original || !translated) {
+        const romaji = document.querySelector('#song-transliteration');
+        if (lines(romaji).length) {
+          original = document.querySelector('#song-body');
+          translated = romaji;
+          inline = true;
+        }
+      }
+      if (!original || !translated) {
+        const onSongPage = !!document.querySelector('#song-body');
+        return JSON.stringify({japanese: [], translation: [], romanized: false,
+                               error: onSongPage ? 'songPage' : 'notTranslation'});
+      }
       const byLabel = {};
-      translated.querySelectorAll('[class*="ll-"]').forEach(e => { const l = label(e); if (l) byLabel[l] = e.innerText.trim(); });
+      lines(translated).forEach(e => { byLabel[label(e)] = e.innerText.trim(); });
       const japanese = [], translation = [];
-      original.querySelectorAll('[class*="ll-"]').forEach(e => {
-        const l = label(e); if (!l) return;
-        japanese.push(e.innerText.trim()); translation.push(byLabel[l] || '');
-      });
+      lines(original).forEach(e => { japanese.push(e.innerText.trim()); translation.push(byLabel[label(e)] || ''); });
       const heading = (document.querySelector('h1') || {}).textContent || '';
-      const romanized = /translit|romaniz|romaji/i.test(document.title + ' ' + heading + ' ' + location.pathname);
+      const romanized = inline || /translit|romaniz|romaji/i.test(document.title + ' ' + heading + ' ' + location.pathname);
       return JSON.stringify({japanese, translation, romanized});
     })()
     """
@@ -135,6 +148,12 @@ struct TranslationBrowserSheet: View {
             return
         }
         guard page.error == nil, !page.japanese.isEmpty else {
+            if page.error == "songPage" {
+                problem = request.kind == .romaji
+                    ? "Tap \"transliteration\" next to the song's title and choose Transliteration, so the romaji shows beside the lyrics, then tap Use This."
+                    : "Open one of the song's translations from the list on this page, then tap Use This."
+                return
+            }
             problem = request.kind == .romaji
                 ? "Open the song's transliteration first: the page with the lyrics and the romaji side by side."
                 : "Open one of the song's translations first: the page with the lyrics and the translation side by side."
