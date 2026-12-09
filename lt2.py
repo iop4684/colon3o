@@ -13,8 +13,16 @@ with sync_playwright() as p:
     pg.goto('https://lyricstranslate.com/en/yoasobi-yoru-ni-kakeru-lyrics.html', wait_until='domcontentloaded', timeout=60000)
     pg.wait_for_timeout(5000)
     dump('song page')
-    pg.click('.js-song-translit')
-    pg.wait_for_timeout(5000)
+    reqs = []
+    pg.on('response', lambda r: reqs.append((r.request.method, r.url, r.status, r.request.resource_type)))
+    before = pg.evaluate("document.querySelectorAll('*').length")
+    pg.locator('.js-song-translit').first.tap()
+    pg.wait_for_timeout(8000)
+    print('AFTER TAP elements', before, '->', pg.evaluate("document.querySelectorAll('*').length"), 'll', pg.evaluate("document.querySelectorAll('[class*=\"ll-\"]').length"))
+    for r in reqs:
+        if r[3] in ('xhr', 'fetch', 'document'): print('REQ', r)
+    print('NEWLL', pg.evaluate("JSON.stringify([...document.querySelectorAll('[class*=\"ll-\"]')].slice(-6).map(e => { const a=[]; let x=e; while (x && a.length<7) { a.push(x.tagName+'#'+x.id+'.'+(x.getAttribute('class')||'').slice(0,50)); x=x.parentElement; } return [e.innerText.slice(0,40), a.join(' < ')]; }))"))
+    print('MODAL', pg.evaluate("JSON.stringify([...document.querySelectorAll('[class*=modal],[class*=popup],[class*=colorbox],#cboxContent,[class*=translit]')].map(e => e.tagName+'#'+e.id+'.'+(e.getAttribute('class')||'')+' '+(e.innerText||'').replace(/\\s+/g,' ').slice(0,150)))"))
     dump('after translit button')
     print('TL', pg.evaluate("(document.querySelector('#song-transliteration')||{outerHTML:'none'}).outerHTML.slice(0,4000)"))
     print('SB', pg.evaluate("(document.querySelector('#song-body')||{outerHTML:'none'}).outerHTML.slice(0,1500)"))
