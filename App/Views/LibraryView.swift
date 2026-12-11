@@ -115,9 +115,6 @@ struct LibraryView: View {
             content
                 .onChange(of: buildKey, initial: true) { refresh() }
                 .navigationTitle("Library")
-                // Always shown under the title: hidden until pulled down, it never appeared once the
-                // views became swipeable pages (the bar can't follow a page's own scrolling).
-                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search your library")
                 .toolbar { toolbar }
                 .navigationDestination(for: Album.self) { AlbumDetailView(album: $0) }
                 .navigationDestination(for: ArtistEntry.self) { ArtistDetailView(artist: $0) }
@@ -166,22 +163,71 @@ struct LibraryView: View {
                 }
             }
         } else {
-            // The views sit side by side as pages: drag sideways from anywhere and the page follows
-            // your finger, like swiping between apps; the switcher still jumps straight to one.
-            TabView(selection: $scope) {
-                ForEach(Scope.allCases) { page in
-                    Group {
-                        switch page {
-                        case .albums: albumsGrid
-                        case .songs: songsList
-                        case .artists: artistsList
-                        case .playlists: playlistsList
+            VStack(spacing: 0) {
+                // A search field of the view's own, always under the title. The system search bar
+                // stayed hidden with the views as pages, and shown always it took the title away when
+                // tapped and didn't bring it back (the navigation bar can't follow a page's scrolling).
+                LibrarySearchField(text: $query)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+                // The views sit side by side as pages: drag sideways from anywhere and the page follows
+                // your finger, like swiping between apps; the switcher still jumps straight to one.
+                TabView(selection: $scope) {
+                    ForEach(Scope.allCases) { page in
+                        Group {
+                            switch page {
+                            case .albums: albumsGrid
+                            case .songs: songsList
+                            case .artists: artistsList
+                            case .playlists: playlistsList
+                            }
                         }
+                        .tag(page)
                     }
-                    .tag(page)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .scrollDismissesKeyboard(.immediately)
+            }
+        }
+    }
+
+    /// Looks like the system search bar: a magnifying glass, a clear button once something's
+    /// typed, and Cancel while typing (clears the search and puts the keyboard away).
+    private struct LibrarySearchField: View {
+        @Binding var text: String
+        @FocusState private var focused: Bool
+
+        var body: some View {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search your library", text: $text)
+                        .focused($focused)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    if !text.isEmpty {
+                        Button { text = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear")
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 36)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .contentShape(Rectangle())
+                .onTapGesture { focused = true }
+                if focused {
+                    Button("Cancel") {
+                        text = ""
+                        focused = false
+                    }
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+            .animation(.snappy(duration: 0.25), value: focused)
         }
     }
 
