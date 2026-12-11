@@ -23,7 +23,9 @@ struct LibraryView: View {
 
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var favorites: FavoritesStore
-    @EnvironmentObject private var player: Player
+    /// The player, reached without observing it: the library (all four pages) doesn't redraw
+    /// whenever the player changes.
+    @Environment(\.playerActions) private var actions
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var playlists: PlaylistStore
     @EnvironmentObject private var stats: StatsStore
@@ -40,9 +42,14 @@ struct LibraryView: View {
     @State private var selection = Set<String>()
     @State private var pendingDelete: [Track]?
     @State private var confirmMerge = false
-    /// The shown scope's sections, filtered and sorted once when something they depend on changes
-    /// (not on every redraw: this view also redraws whenever the player or listening stats change).
+    /// Each view's sections, filtered and sorted once when something they depend on changes (not
+    /// on every redraw). All of them are kept ready, so swiping to the next view has its page
+    /// drawn already instead of sorting the library as the page settles.
     @State private var built = Built()
+    /// What each view's sections were last built from.
+    @State private var builtFrom: [Scope: BuildKey] = [:]
+    /// Builds the views not on screen, just after the one on screen.
+    @State private var backgroundBuild: Task<Void, Never>?
 
     struct Built {
         var albums: [Section<LibraryItem>] = []
@@ -53,17 +60,34 @@ struct LibraryView: View {
 
     /// What the sections depend on.
     private struct BuildKey: Equatable {
-        var scope: Scope, sort: Sort, query: String, favoritesOnly: Bool
+        var sort: Sort, query: String, favoritesOnly: Bool
         var scan: Int, favorites: Int, plays: Int
     }
 
     private var buildKey: BuildKey {
-        BuildKey(scope: scope, sort: sort, query: query, favoritesOnly: favoritesOnly, scan: library.scanRevision,
+        BuildKey(sort: sort, query: query, favoritesOnly: favoritesOnly, scan: library.scanRevision,
                  favorites: favoritesOnly ? favorites.songs.hashValue ^ favorites.albums.hashValue : 0,
                  plays: sort == .plays ? stats.revision : 0)
     }
 
-    private func rebuild() {
+    /// The view on screen at once, the others a moment later (typing a search builds just the
+    /// one you're looking at on each key).
+    private func refresh() {
+        let key = buildKey
+        if builtFrom[scope] != key { rebuild(scope) }
+        backgroundBuild?.cancel()
+        backgroundBuild = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            for other in Scope.allCases where other != .playlists {
+                guard !Task.isCancelled else { return }
+                if builtFrom[other] != buildKey { rebuild(other) }
+                await Task.yield()
+            }
+        }
+    }
+
+    private func rebuild(_ scope: Scope) {
+        defer { builtFrom[scope] = buildKey }
         switch scope {
         case .albums:
             built.albums = makeSections(filteredItems, title: \.title, artist: \.artist, added: \.addedAt, songs: { item in
@@ -89,7 +113,7 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack(path: $router.libraryPath) {
             content
-                .onChange(of: buildKey, initial: true) { rebuild() }
+                .onChange(of: buildKey, initial: true) { refresh() }
                 .navigationTitle("Library")
                 .searchable(text: $query, prompt: "Search your library")
                 .toolbar { toolbar }
@@ -105,9 +129,12 @@ struct LibraryView: View {
                 }
                 .onAppear { if highlightedScope == nil { highlightedScope = scope } }
                 .onChange(of: scope) { _, newScope in
-                    selection.removeAll()
+                    if !selection.isEmpty { selection.removeAll() }
+                    // Normally built already; only if the swipe beat the background build.
+                    if builtFrom[newScope] != buildKey { rebuild(newScope) }
                     withAnimation(.snappy(duration: 0.3)) { highlightedScope = newScope }
                 }
+                .sensoryFeedback(.selection, trigger: scope)
                 .confirmationDialog("Merge into which album?", isPresented: $confirmMerge, titleVisibility: .visible) {
                     let chosen = selectedAlbums
                     ForEach(Array(chosen.prefix(8))) { album in
@@ -195,7 +222,6 @@ struct LibraryView: View {
                 }
             }
             .frame(height: 32)
-            .sensoryFeedback(.selection, trigger: selection)
         }
     }
 
@@ -223,8 +249,8 @@ struct LibraryView: View {
 
     private var filteredTracks: [Track] {
         library.tracks.filter { track in
-            let albumIsFavorite = library.album(containing: track).map { favorites.isFavorite($0) } ?? false
-            if favoritesOnly, !favorites.isFavorite(track), !albumIsFavorite {
+            if favoritesOnly, !favorites.isFavorite(track),
+               !(library.album(containing: track).map { favorites.isFavorite($0) } ?? false) {
                 return false
             }
             return matches(track.title, track.artist, track.album ?? "")
@@ -357,19 +383,19 @@ struct LibraryView: View {
                 case let .album(album):
                     NavigationLink(value: album) { label }
                 case let .single(track):
-                    Button { player.play([track]) } label: { label }
+                    Button { actions.player?.play([track]) } label: { label }
                 }
             }
         }
         .buttonStyle(.plain)
         .contextMenu {
             Button {
-                player.play(item.tracks)
+                actions.player?.play(item.tracks)
             } label: {
                 Label("Play", systemImage: "play")
             }
             Button {
-                player.play(item.tracks, shuffled: true)
+                actions.player?.play(item.tracks, shuffled: true)
             } label: {
                 Label("Shuffle", systemImage: "shuffle")
             }
@@ -398,10 +424,10 @@ struct LibraryView: View {
             ScrollView {
                 scopePicker
                 HStack(spacing: 12) {
-                    Button { player.play(ordered) } label: {
+                    Button { actions.player?.play(ordered) } label: {
                         Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
                     }
-                    Button { player.play(ordered, shuffled: true) } label: {
+                    Button { actions.player?.play(ordered, shuffled: true) } label: {
                         Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity)
                     }
                 }
@@ -449,7 +475,7 @@ struct LibraryView: View {
             if selecting {
                 toggleSelection(id)
             } else if let index = ordered.firstIndex(of: track) {
-                player.play(ordered, startAt: index)
+                actions.player?.play(ordered, startAt: index)
             }
         } label: {
             TrackRow(track: track,
@@ -554,9 +580,9 @@ struct LibraryView: View {
         let tracks = selectedTracks
         let albumCount = selectedAlbums.count
         return HStack {
-            Button { player.play(tracks); endSelection() } label: { Label("Play", systemImage: "play.fill") }
+            Button { actions.player?.play(tracks); endSelection() } label: { Label("Play", systemImage: "play.fill") }
             Spacer()
-            Button { player.playNext(tracks); endSelection() } label: { Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") }
+            Button { actions.player?.playNext(tracks); endSelection() } label: { Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") }
             Spacer()
             Button { toggleFavorites(); endSelection() } label: { Label("Favorite", systemImage: "star") }
             Spacer()

@@ -134,9 +134,10 @@ enum UtaTime {
     /// Matches the song's lines to UtaTime's as one continuous run of text, so it doesn't matter
     /// where either splits its lines: each synced line is found in UtaTime's Japanese (in order,
     /// allowing repeats) and gets the romaji of the part it covers: whole lines, or the matching
-    /// words of a line it shares with the next synced line. A few characters at either end that
-    /// UtaTime leaves out (an "あぁ" before a line) are allowed and read by this app. Each of
-    /// UtaTime's translated lines goes to the synced line where it starts.
+    /// words of a line it shares with the next synced line. A line written a little differently
+    /// (another kanji, a kana more or less, an "あぁ" UtaTime leaves out) still matches: the
+    /// closest place is used, and characters at either end that UtaTime doesn't have are read by
+    /// this app. Each of UtaTime's translated lines goes to the synced line where it ends.
     private static func align(japanese: [String], romaji: [String]?, translation: [String]?,
                               to song: [String]) -> (romaji: [String: String], translation: [String: String], continues: Set<String>,
                                                      matched: Int, total: Int) {
@@ -173,57 +174,56 @@ enum UtaTime {
 
         var romajiResult: [String: String] = [:], translationResult: [String: String] = [:]
         var continues = Set<String>()
-        /// Each matched song line's first and last UtaTime line, and whether it ends partway
-        /// through the last one.
-        var spans: [Int: (first: Int, last: Int, endsInside: Bool)] = [:]
         var matched = 0, total = 0
         var cursor = 0
+        // Where each song line sits in UtaTime's text, in song order.
+        var placed: [(line: Int, hit: Hit, clean: String, needle: Keyed)] = []
         for (lineIndex, line) in song.enumerated() where Romaji.containsJapanese(line) {
             let clean = withoutReadings(line)
             let needle = keyed(clean)
             guard !needle.characters.isEmpty else { continue }
             total += 1
-            // The whole line, else with up to a few characters off either end.
-            let maxTrim = min(4, needle.characters.count / 3)
-            var hit: (start: Int, head: Int, tail: Int)?
-            search: for trim in 0...maxTrim {
-                for head in 0...trim {
-                    let tail = trim - head
-                    let part = Array(needle.characters[head..<(needle.characters.count - tail)])
-                    if let start = firstIndex(of: part, in: stream, from: cursor) ?? firstIndex(of: part, in: stream, from: 0) {
-                        hit = (start, head, tail)
-                        break search
-                    }
-                }
-            }
-            guard let hit else { continue }
-            let start = hit.start
-            let end = start + needle.characters.count - hit.head - hit.tail  // Exclusive.
-            cursor = end
+            guard let hit = locate(needle.characters, in: stream, from: cursor) else { continue }
+            cursor = hit.end
             matched += 1
-            let key = Musixmatch.key(line)
+            placed.append((lineIndex, hit, clean, needle))
+        }
+        for (order, entry) in placed.enumerated() {
+            let (lineIndex, hit, clean, needle) = entry
+            let start = hit.start, end = hit.end  // End exclusive.
+            let first = owner[start], last = owner[end - 1]
+            let line = song[lineIndex]
             let id = lineID(lineIndex, line)
-            // Ends partway through an UtaTime line: the next synced line carries on with it.
-            let endsInside = place[end - 1] + 1 < keys[owner[end - 1]].characters.count
-            spans[lineIndex] = (owner[start], owner[end - 1], endsInside)
-            // Each UtaTime line's translation goes under the synced line where that line ends.
+            // Ends partway through an UtaTime line, and the next line placed picks up from there
+            // (the rest of that UtaTime line is sung in it). Ending partway through alone isn't
+            // enough: UtaTime can have a word or two this line doesn't, or the next line can be
+            // a pause or one that didn't match.
+            let endsInside = place[end - 1] + 1 < keys[last].characters.count
+            let next = order + 1 < placed.count ? placed[order + 1] : nil
+            let nextPicksUp = endsInside && next.map { owner[$0.hit.start] == last && $0.hit.start > start } ?? false
+            // Shown merged with the next line only when that's the very next line of the song
+            // (never across a blank pause or ♪).
+            if nextPicksUp, next?.line == lineIndex + 1 { continues.insert(id) }
+            // Each UtaTime line's translation goes under the song line where that line ends: the
+            // last one this line reaches, unless the next line carries on with it.
             if let translation {
-                let ending = (owner[start]...owner[end - 1]).filter { $0 != owner[end - 1] || !endsInside }
+                let ending = (first...last).filter { $0 != last || !nextPicksUp }
                 let text = ending.map { translation[$0].trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                 if !text.isEmpty { translationResult[id] = text.joined(separator: " ") }
             }
+            let key = Musixmatch.key(line)
             guard romaji != nil, romajiResult[key] == nil else { continue }
             var parts: [String] = []
-            // The characters UtaTime left out, read by this app.
+            // The characters at either end that UtaTime doesn't have, read by this app.
             let utf16 = Array(clean.utf16)
             if hit.head > 0, let read = Romaji.of(String(decoding: utf16[..<needle.offsets[hit.head]], as: UTF16.self)) {
                 parts.append(read)
             }
-            for index in owner[start]...owner[end - 1] {
-                let from = index == owner[start] ? place[start] : 0
-                let to = index == owner[end - 1] ? place[end - 1] + 1 : keys[index].characters.count
-                let first = wordIndex(index, at: from), last = wordIndex(index, at: to)
-                if first < last { parts += words[index][first..<last] }
+            for index in first...last {
+                let from = index == first ? place[start] : 0
+                let to = index == last ? place[end - 1] + 1 : keys[index].characters.count
+                let firstWord = wordIndex(index, at: from), lastWord = wordIndex(index, at: to)
+                if firstWord < lastWord { parts += words[index][firstWord..<lastWord] }
             }
             if hit.tail > 0 {
                 let from = needle.offsets[needle.characters.count - hit.tail]
@@ -231,16 +231,84 @@ enum UtaTime {
             }
             if !parts.isEmpty { romajiResult[key] = parts.joined(separator: " ") }
         }
-        // A line carries on into the next only when the very next song line was matched and starts
-        // in the UtaTime line this one ended inside. (Ending partway through alone isn't enough: the
-        // next line can be a blank pause, or a different line when the one between didn't match,
-        // which merged lines that don't belong together.)
-        for (lineIndex, span) in spans where span.endsInside {
-            if let next = spans[lineIndex + 1], next.first == span.last {
-                continues.insert(lineID(lineIndex, song[lineIndex]))
+        return (romajiResult, translationResult, continues, matched, total)
+    }
+
+    /// Where a song line sits in UtaTime's text: `start..<end` in the stream, and how many of the
+    /// line's own characters at the start (`head`) and end (`tail`) UtaTime doesn't have.
+    private struct Hit {
+        var start: Int, end: Int, head = 0, tail = 0
+    }
+
+    /// Finds a song line in UtaTime's text: word for word from where the last line ended, else word
+    /// for word anywhere (a repeat UtaTime writes once), else the closest match a little way on
+    /// from the last line (another kanji for the same word, a kana more or less like 書いている
+    /// and 書いてる, a few characters UtaTime leaves out at the ends), else the closest anywhere.
+    private static func locate(_ needle: [Character], in stream: [Character], from cursor: Int) -> Hit? {
+        let count = needle.count
+        if let start = firstIndex(of: needle, in: stream, from: cursor) ?? firstIndex(of: needle, in: stream, from: 0) {
+            return Hit(start: start, end: start + count)
+        }
+        // Too short to tell a near miss from another line.
+        guard count >= 4 else { return nil }
+        let near = min(cursor, stream.count)..<min(stream.count, cursor + count * 2 + 200)
+        if let hit = closest(needle, in: stream, range: near, allowed: min(6, count / 3)) { return hit }
+        return count >= 6 ? closest(needle, in: stream, range: 0..<stream.count, allowed: min(4, count / 4)) : nil
+    }
+
+    /// The place in `stream[range]` that `needle` fits with the fewest characters changed, missing
+    /// or extra (edit distance, with the stream free to start and end anywhere), when that's no
+    /// more than `allowed`. The earliest such place wins.
+    private static func closest(_ needle: [Character], in stream: [Character], range: Range<Int>, allowed: Int) -> Hit? {
+        let n = needle.count, m = range.count
+        guard n > 0, m > 0, allowed > 0 else { return nil }
+        let width = m + 1
+        // cost[i * width + j]: the fewest edits for the needle's first i characters ending at the
+        // range's character j.
+        var cost = [Int32](repeating: 0, count: (n + 1) * width)
+        for i in 1...n {
+            cost[i * width] = Int32(i)
+            let character = needle[i - 1]
+            var rowBest = Int32.max
+            for j in 1...m {
+                let same: Int32 = stream[range.lowerBound + j - 1] == character ? 0 : 1
+                let value = min(cost[(i - 1) * width + j - 1] + same, cost[(i - 1) * width + j] + 1, cost[i * width + j - 1] + 1)
+                cost[i * width + j] = value
+                rowBest = min(rowBest, value)
+            }
+            // A row's best never gets better further down.
+            if rowBest > Int32(allowed) { return nil }
+        }
+        var bestEnd = 0, best = Int32.max
+        for j in 1...m where cost[n * width + j] < best {
+            best = cost[n * width + j]
+            bestEnd = j
+        }
+        guard best <= Int32(allowed) else { return nil }
+        // Back through the table: which of the needle's characters line up with the stream (same
+        // or changed) and which are the needle's own. Its own are preferred to a changed one where
+        // both cost the same, so a few extra characters at an end stay the line's (read by this
+        // app) instead of taking in the neighbouring line's.
+        var aligned: [Int?] = Array(repeating: nil, count: n)
+        var i = n, j = bestEnd
+        while i > 0 {
+            let here = cost[i * width + j]
+            if j > 0, needle[i - 1] == stream[range.lowerBound + j - 1], here == cost[(i - 1) * width + j - 1] {
+                aligned[i - 1] = range.lowerBound + j - 1
+                i -= 1; j -= 1
+            } else if here == cost[(i - 1) * width + j] + 1 {
+                i -= 1
+            } else if j > 0, here == cost[(i - 1) * width + j - 1] + 1 {
+                aligned[i - 1] = range.lowerBound + j - 1
+                i -= 1; j -= 1
+            } else {
+                j -= 1
             }
         }
-        return (romajiResult, translationResult, continues, matched, total)
+        guard let firstAligned = aligned.firstIndex(where: { $0 != nil }),
+              let lastAligned = aligned.lastIndex(where: { $0 != nil }),
+              let start = aligned[firstAligned], let last = aligned[lastAligned] else { return nil }
+        return Hit(start: start, end: last + 1, head: firstAligned, tail: n - 1 - lastAligned)
     }
 
     private static func firstIndex(of needle: [Character], in haystack: [Character], from start: Int) -> Int? {

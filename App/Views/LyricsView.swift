@@ -259,9 +259,9 @@ struct LyricsView: View {
         for (newIndex, group) in groups.enumerated() {
             let text = group.map { texts[$0] }.joined(separator: " ")
             mergedTexts.append(text)
-            if let last = group.last, let translation = human.translation[UtaTime.lineID(last, texts[last])] {
-                translations[newIndex] = translation
-            }
+            // Every translated line the block reaches, in order (usually just its last line's).
+            let translated = group.compactMap { human.translation[UtaTime.lineID($0, texts[$0])] }
+            if !translated.isEmpty { translations[newIndex] = translated.joined(separator: " ") }
             if group.count > 1 {
                 let parts = group.compactMap { human.lines[Musixmatch.key(texts[$0])] }
                 if parts.count == group.count { romaji[Musixmatch.key(text)] = parts.joined(separator: " ") }

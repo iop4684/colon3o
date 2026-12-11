@@ -26,6 +26,8 @@ struct NowPlayingView: View {
     @State private var lyricsCredit: LyricsCredit?
     @AppStorage(PerformanceTest.meterKey) private var showMeter = false
     @AppStorage(PerformanceTest.plainBackgroundKey) private var plainBackground = false
+    /// How far the strip over the top of the lyrics or queue has been pulled down to close.
+    @State private var pull: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,6 +48,7 @@ struct NowPlayingView: View {
                     titleRow(track, compact: true)
                     ClockedLyrics(track: track, albumTitle: library.album(containing: track)?.title ?? track.album)
                         .padding(.horizontal, -28)
+                        .overlay(alignment: .top) { pullStrip }
                         .onPreferenceChange(LyricsCreditKey.self) { lyricsCredit = $0 }
                         // A small button over the bottom right of the lyrics, its right edge lined up
                         // with the end of the scrub bar.
@@ -57,6 +60,7 @@ struct NowPlayingView: View {
                     titleRow(track, compact: true)
                     QueueView()
                         .padding(.horizontal, -28)
+                        .overlay(alignment: .top) { pullStrip }
                 }
                 ScrubBar()
                     .padding(.top, mode == .artwork ? 0 : 8)
@@ -88,13 +92,18 @@ struct NowPlayingView: View {
         }
         .padding(.horizontal, 28)
         .foregroundStyle(.white)
+        // Follows the finger (less than one to one) while the strip over the lyrics is pulled.
+        .offset(y: min(pull, 300) * 0.45)
+        .onDisappear { pull = 0 }
         .background { PlayerBackground(image: plainBackground ? nil : player.artwork) }
         .overlay(alignment: .topLeading) {
             if showMeter { FrameMeterBadge().padding(.leading, 16).padding(.top, 2) }
         }
         .environment(\.colorScheme, .dark)
         // Pulling down to close is the system zoom transition's own gesture (set where the player
-        // is presented): the player shrinks back into the mini player pill, like Apple Music.
+        // is presented): the player shrinks back into the mini player pill, like Apple Music. It
+        // can't start on the lyrics or queue (they scroll), so a strip over their top also closes
+        // the player when pulled (`pullStrip`).
         .sheet(isPresented: $showEqualizer) {
             NavigationStack { EqualizerView(equalizer: player.equalizer) }
                 .presentationDetents([.medium, .large])
@@ -114,6 +123,31 @@ struct NowPlayingView: View {
                     : (LyricsService.fetchedSource(of: file) == nil ? .yours : .fetched)
             }.value
         }
+    }
+
+    /// A strip over the top of the lyrics and queue that closes the player when pulled down. The
+    /// system pull-down works on the header above but not on the lyrics or queue, which scroll,
+    /// so with them open the area to grab was only the header; this makes it about 80 pt taller.
+    /// (Scrolling and tapping the lyrics works everywhere below it.)
+    private var pullStrip: some View {
+        Color.clear
+            .frame(height: 80)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { value in
+                        let down = value.translation.height
+                        guard pull > 0 || (down > 6 && down > abs(value.translation.width)) else { return }
+                        pull = max(down, 0)
+                    }
+                    .onEnded { value in
+                        if pull > 70 || (pull > 12 && value.predictedEndTranslation.height > 220) {
+                            router.showPlayer = false
+                        } else if pull > 0 {
+                            withAnimation(.interpolatingSpring(stiffness: 260, damping: 26)) { pull = 0 }
+                        }
+                    }
+            )
     }
 
     /// The lyrics button: romaji and translation, and which source the lyrics and translation
