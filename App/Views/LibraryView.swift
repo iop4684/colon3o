@@ -115,7 +115,9 @@ struct LibraryView: View {
             content
                 .onChange(of: buildKey, initial: true) { refresh() }
                 .navigationTitle("Library")
-                .searchable(text: $query, prompt: "Search your library")
+                // Always shown under the title: hidden until pulled down, it never appeared once the
+                // views became swipeable pages (the bar can't follow a page's own scrolling).
+                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search your library")
                 .toolbar { toolbar }
                 .navigationDestination(for: Album.self) { AlbumDetailView(album: $0) }
                 .navigationDestination(for: ArtistEntry.self) { ArtistDetailView(artist: $0) }
