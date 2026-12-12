@@ -341,8 +341,17 @@ struct LyricsView: View {
         var result: [Int: [Romaji.Piece]] = [:]
         func pieces(_ text: String) -> [Romaji.Piece]? {
             guard Romaji.containsJapanese(text) else { return nil }
-            if let written = human[Musixmatch.key(text)], let aligned = Romaji.pieces(written: written, for: text) { return aligned }
-            return Romaji.pieces(text)
+            if let written = human[Musixmatch.key(text)], let aligned = Romaji.pieces(written: written, for: text) {
+                return capitalized(aligned)
+            }
+            return Romaji.pieces(text).map(capitalized)
+        }
+        // Every line starts with a capital, whichever source its romaji came from (a line that's
+        // the second half of one of UtaTime's lines, or this app's own reading, starts lowercase).
+        func capitalized(_ pieces: [Romaji.Piece]) -> [Romaji.Piece] {
+            guard var first = pieces.first, let letter = first.text.first, letter.isLowercase else { return pieces }
+            first.text = letter.uppercased() + first.text.dropFirst()
+            return [first] + pieces.dropFirst()
         }
         switch lyrics {
         case let .synced(lines):

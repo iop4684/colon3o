@@ -14,10 +14,23 @@ actor Musixmatch {
         let lyrics: Lyrics
         /// The lyrics as .lrc text (word timings included when there are any), or nil for none.
         let lrc: String?
-        /// Romanized lines by their original text (see `key(_:)`), when Musixmatch has them.
-        let romanized: [String: String]
-        /// English translations written by people, by original line, when Musixmatch has them.
-        var translated: [String: String] = [:]
+        /// Romaji and an English translation written by people, when Musixmatch has them.
+        var written = Written()
+    }
+
+    /// A romanization or translation: each original line with its text.
+    typealias Pairs = [(original: String, text: String)]
+
+    /// Romaji and English translation written by people for a song.
+    struct Written: Sendable {
+        /// Romanized lines by their original text (see `key(_:)`).
+        var romaji: [String: String] = [:]
+        /// English translations by original line.
+        var translation: [String: String] = [:]
+        /// The same in the order of Musixmatch's own lyrics (else as Musixmatch lists them), so they
+        /// can be lined up with other lyrics that split their lines elsewhere.
+        var romajiInOrder: Pairs = []
+        var translationInOrder: Pairs = []
     }
 
     enum Failure: LocalizedError {
@@ -54,7 +67,7 @@ actor Musixmatch {
             Diagnostics.shared.log("Musixmatch: best match for \(artist) – \(title) was \(found); skipped", category: "lyrics")
             return nil
         }
-        if (match["instrumental"] as? Int) == 1 { return Result(lyrics: .instrumental, lrc: nil, romanized: [:]) }
+        if (match["instrumental"] as? Int) == 1 { return Result(lyrics: .instrumental, lrc: nil) }
         let commonTrack = (match["commontrack_id"] as? Int).map(String.init)
 
         var lrc: String?
@@ -86,42 +99,45 @@ actor Musixmatch {
         }
         guard let lyrics else { return nil }
 
-        var romanized: [String: String] = [:], translated: [String: String] = [:]
+        var romanized: Pairs = [], translated: Pairs = []
+        let lines: [String] = switch lyrics {
+        case let .synced(synced): synced.map(\.text)
+        case let .plain(plain): plain
+        default: []
+        }
         if let language, language == "ja", let commonTrack {
             async let romaji = try? romanization(commonTrack: commonTrack, language: language)
             async let english = try? translations(commonTrack: commonTrack, into: "en")
-            romanized = await romaji ?? [:]
-            translated = await english ?? [:]
+            romanized = await romaji ?? []
+            translated = await english ?? []
             // The matched entry's romaji or translation can be left half done (TOA's
             // ツギハギスタッカート: 2 junk lines of English) while another entry of the same song by
             // the same artist has it whole (51 lines): look there when it covers under half.
-            let lines: [String] = switch lyrics {
-            case let .synced(synced): synced.map(\.text)
-            case let .plain(plain): plain
-            default: []
-            }
             let distinct = Set(lines.map(Self.key).filter { !$0.isEmpty }).count
-            let thin = { (found: [String: String]) in Double(found.count) < Double(distinct) * 0.5 }
+            let thin = { (found: Pairs) in Double(Self.byLine(found).count) < Double(distinct) * 0.5 }
             if distinct > 0, thin(translated) || thin(romanized) {
                 let better = await otherEntries(title: title, artist: artist, duration: duration, excluding: commonTrack,
                                                 needsTranslation: thin(translated), needsRomaji: thin(romanized),
                                                 language: language)
-                if better.translated.count > translated.count { translated = better.translated }
-                if better.romanized.count > romanized.count { romanized = better.romanized }
+                if Self.byLine(better.translated).count > Self.byLine(translated).count { translated = better.translated }
+                if Self.byLine(better.romanized).count > Self.byLine(romanized).count { romanized = better.romanized }
             }
         }
-        return Result(lyrics: lyrics, lrc: lrc, romanized: romanized, translated: translated)
+        let written = Written(romaji: Self.byLine(romanized), translation: Self.byLine(translated),
+                              romajiInOrder: Self.inOrder(romanized, of: lines),
+                              translationInOrder: Self.inOrder(translated, of: lines))
+        return Result(lyrics: lyrics, lrc: lrc, written: written)
     }
 
     /// The fullest romaji and translation among a few other entries of the same song by the same
     /// artist (other releases, "feat." versions), found with Musixmatch's search.
     private func otherEntries(title: String, artist: String, duration: Double, excluding commonTrack: String,
                               needsTranslation: Bool, needsRomaji: Bool, language: String)
-        async -> (translated: [String: String], romanized: [String: String]) {
+        async -> (translated: Pairs, romanized: Pairs) {
         guard let message = try? await call("track.search", ["q_track": title, "q_artist": artist,
                                                               "page_size": "8", "s_track_rating": "desc"]),
               let list = (message["body"] as? [String: Any])?["track_list"] as? [[String: Any]]
-        else { return ([:], [:]) }
+        else { return ([], []) }
         let candidates = list.compactMap { $0["track"] as? [String: Any] }.filter { track in
             guard let id = (track["commontrack_id"] as? Int).map(String.init), id != commonTrack,
                   (track["has_lyrics"] as? Int) == 1,
@@ -132,13 +148,13 @@ actor Musixmatch {
             }
             return true
         }.prefix(3)
-        var best: (translated: [String: String], romanized: [String: String]) = ([:], [:])
+        var best: (translated: Pairs, romanized: Pairs) = ([], [])
         for track in candidates {
             guard let id = (track["commontrack_id"] as? Int).map(String.init) else { continue }
-            if needsTranslation, let found = try? await translations(commonTrack: id, into: "en"), found.count > best.translated.count {
+            if needsTranslation, let found = try? await translations(commonTrack: id, into: "en"), Self.byLine(found).count > Self.byLine(best.translated).count {
                 best.translated = found
             }
-            if needsRomaji, let found = try? await romanization(commonTrack: id, language: language), found.count > best.romanized.count {
+            if needsRomaji, let found = try? await romanization(commonTrack: id, language: language), Self.byLine(found).count > Self.byLine(best.romanized).count {
                 best.romanized = found
             }
         }
@@ -191,16 +207,17 @@ actor Musixmatch {
     }
 
     /// Musixmatch's romanization ("rj" for Japanese), by original line.
-    private func romanization(commonTrack: String, language: String) async throws -> [String: String] {
+    private func romanization(commonTrack: String, language: String) async throws -> Pairs {
         try await translations(commonTrack: commonTrack, into: "r" + language.prefix(1))
     }
 
-    /// A translation (or romanization) written by people, by original line.
-    private func translations(commonTrack: String, into language: String) async throws -> [String: String] {
+    /// A translation (or romanization) written by people: each original line with its text, as
+    /// Musixmatch lists them.
+    private func translations(commonTrack: String, into language: String) async throws -> Pairs {
         let message = try await call("crowd.track.translations.get",
                                      ["commontrack_id": commonTrack, "selected_language": language])
         let list = (message["body"] as? [String: Any])?["translations_list"] as? [[String: Any]] ?? []
-        var result: [String: String] = [:]
+        var result: Pairs = []
         for item in list {
             guard let translation = item["translation"] as? [String: Any],
                   let original = (translation["subtitle_matched_line"] as? String) ?? (translation["matched_line"] as? String),
@@ -213,14 +230,40 @@ actor Musixmatch {
                original.trimmingCharacters(in: .whitespaces).last.map({ "･・…．.".contains($0) }) == true {
                 text = String(text.dropLast(2))
             }
-            result[Self.key(original)] = text
-            // Some entries write readings in brackets after the kanji (気（き）づかない): matched
-            // without them too, so they still meet the lyrics' plain lines.
-            let plain = original.replacingOccurrences(of: #"[（(][\p{Hiragana}\p{Katakana}ー]+[）)]"#, with: "",
-                                                      options: .regularExpression)
-            if plain != original, result[Self.key(plain)] == nil { result[Self.key(plain)] = text }
+            result.append((original: original, text: text))
         }
         return result
+    }
+
+    /// Some entries write readings in brackets after the kanji (気（き）づかない).
+    private static func withoutReadings(_ line: String) -> String {
+        line.replacingOccurrences(of: #"[（(][\p{Hiragana}\p{Katakana}ー]+[）)]"#, with: "", options: .regularExpression)
+    }
+
+    /// By original line (`key(_:)`); lines with readings in brackets are matched without them too,
+    /// so they still meet the lyrics' plain lines.
+    private static func byLine(_ pairs: Pairs) -> [String: String] {
+        var result: [String: String] = [:]
+        for (original, text) in pairs {
+            result[key(original)] = text
+            let plain = withoutReadings(original)
+            if plain != original, result[key(plain)] == nil { result[key(plain)] = text }
+        }
+        return result
+    }
+
+    /// In the order of Musixmatch's own lyrics (each sung line with its text, a repeat each time)
+    /// when they're the lines it was written for; otherwise as Musixmatch lists them.
+    private static func inOrder(_ pairs: Pairs, of lines: [String]) -> Pairs {
+        guard !pairs.isEmpty else { return [] }
+        let found = byLine(pairs)
+        let ordered: Pairs = lines.filter { !key($0).isEmpty }.map { (original: withoutReadings($0), text: found[key($0)] ?? "") }
+        let covered = Set(lines.map(key).filter { found[$0] != nil }).count
+        let written = Set(pairs.map { key($0.original) }).count
+        guard covered > 0, Double(covered) >= Double(written) * 0.8 else {
+            return pairs.map { (original: withoutReadings($0.original), text: $0.text) }
+        }
+        return ordered
     }
 
     /// How a line is looked up in a romanization: letters and digits only (kana and kanji

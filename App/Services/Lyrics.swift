@@ -311,13 +311,13 @@ actor LyricsService {
             case .musixmatch:
                 guard let result = try await Musixmatch.shared.fetch(title: title, artist: artist, album: album, duration: duration)
                 else {
-                    musixmatchRomaji[cacheKey] = ([:], [:])
+                    musixmatchRomaji[cacheKey] = Musixmatch.Written()
                     return .none
                 }
                 // Its romanization is used whichever source's lyrics are shown (matched by line).
                 // (Kept only briefly: cleared if it builds up from songs that never ask for romaji.)
                 if musixmatchRomaji.count > 50 { musixmatchRomaji.removeAll() }
-                musixmatchRomaji[cacheKey] = (result.romanized, result.translated)
+                musixmatchRomaji[cacheKey] = result.written
                 return .found(result.lyrics, lrc: result.lrc, entry: nil)
             }
         } catch {
@@ -363,7 +363,7 @@ actor LyricsService {
     /// under way for the old lyrics doesn't save its result over the new ones.
     private var romajiGeneration: [String: Int] = [:]
     /// Musixmatch's romaji and translation from fetching the lyrics just now, so it isn't asked twice.
-    private var musixmatchRomaji: [String: (romaji: [String: String], translation: [String: String])] = [:]
+    private var musixmatchRomaji: [String: Musixmatch.Written] = [:]
 
     /// Romaji written by people, by line (`Musixmatch.key`), for a song's lyrics: Musixmatch's,
     /// with UtaTime's for the lines Musixmatch doesn't have. Looked up once and kept (Search
@@ -431,7 +431,9 @@ actor LyricsService {
                                    lines: [String], pick: TranslationSource?, romajiPick: RomajiSource?) async -> HumanRomaji {
         removeOldRomanizationFiles()
         // The romaji and translation picked are part of what's saved, so changing them looks again.
-        let fingerprint = HumanRomaji.fingerprint(lines) + "-" + (pick?.rawValue ?? "auto") + "-" + (romajiPick?.rawValue ?? "auto")
+        // (So is how Musixmatch's is lined up: "-m2" since it's matched as one run of text, so a
+        // song saved with the old line-by-line matching is looked up again once.)
+        let fingerprint = HumanRomaji.fingerprint(lines) + "-" + (pick?.rawValue ?? "auto") + "-" + (romajiPick?.rawValue ?? "auto") + "-m2"
         if let data = try? Data(contentsOf: romanizationFile(cacheKey)),
            let stored = try? JSONDecoder().decode(HumanRomaji.self, from: data),
            stored.linesFingerprint == fingerprint {
@@ -459,21 +461,17 @@ actor LyricsService {
 
     /// The romaji, and whether every site answered (so it can be kept).
     private static func lookUpRomanized(title: String, artist: String, album: String?, duration: Double,
-                                        lines: [String], musixmatch known: (romaji: [String: String], translation: [String: String])?,
+                                        lines: [String], musixmatch known: Musixmatch.Written?,
                                         pick: TranslationSource?, romajiPick: RomajiSource?)
         async -> (HumanRomaji, Bool) {
         var result = HumanRomaji()
         var complete = true
-        var musixmatchTranslation: [String: String] = [:]
+        var musixmatch = Musixmatch.Written()
         if let known {
-            result.lines = known.romaji
-            result.fromMusixmatch = !known.romaji.isEmpty
-            musixmatchTranslation = known.translation
+            musixmatch = known
         } else { do {
             let found = try await Musixmatch.shared.fetch(title: title, artist: artist, album: album, duration: duration)
-            result.lines = found?.romanized ?? [:]
-            result.fromMusixmatch = !result.lines.isEmpty
-            musixmatchTranslation = found?.translated ?? [:]
+            musixmatch = found?.written ?? Musixmatch.Written()
         } catch {
             Diagnostics.shared.log("Lyrics: Musixmatch romaji failed for \(artist) – \(title): \(error.localizedDescription)",
                                    category: "lyrics")
@@ -481,13 +479,9 @@ actor LyricsService {
         } }
         // UtaTime comes first for both romaji and translation (people's readings chosen per song);
         // Musixmatch fills in what it doesn't have, and this app's reading the rest.
-        let musixmatchRomaji = romajiPick == .utaTime || romajiPick == .reading ? [:] : result.lines
-        result.lines = [:]
-        result.fromMusixmatch = false
-        var musixmatchLines: [String: String] = [:]  // By UtaTime.lineID.
-        for (index, line) in lines.enumerated() {
-            if let text = musixmatchTranslation[Musixmatch.key(line)] { musixmatchLines[UtaTime.lineID(index, line)] = text }
-        }
+        let musixmatchRomaji = romajiPick == .utaTime || romajiPick == .reading ? [:] : Self.romaji(musixmatch, for: lines)
+        // By UtaTime.lineID, with the lines that go on into the next one within a Musixmatch line.
+        let (musixmatchLines, musixmatchContinues) = Self.translation(musixmatch, for: lines)
         let sung = max(lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0 != "♪" }.count, 1)
         // Covering under half the song, Musixmatch's is a stray few lines, not a translation
         // (unless you picked it).
@@ -524,10 +518,53 @@ actor LyricsService {
         // Translation: Musixmatch's when UtaTime has none (or you picked Musixmatch).
         if result.translation.isEmpty, pick != .utaTime, musixmatchUsable, !musixmatchLines.isEmpty {
             result.translation = musixmatchLines
-            result.continues = []
+            result.continues = musixmatchContinues
             result.translationSource = "Musixmatch"
         }
         return (result, complete)
+    }
+
+    /// Musixmatch's translation lined up with these lyrics as one continuous run of text, like
+    /// UtaTime's, so it doesn't matter where either splits its lines (PetitLyrics' 繕って /
+    /// 繕って 繕って against Musixmatch's one line) or how often a short line repeats. Lines it
+    /// doesn't place (not Japanese, or not found) are matched by their own text.
+    nonisolated static func translation(_ musixmatch: Musixmatch.Written, for lines: [String])
+        -> (translation: [String: String], continues: Set<String>) {
+        var translation: [String: String] = [:], continues = Set<String>()
+        let ordered = musixmatch.translationInOrder
+        if !ordered.isEmpty {
+            let aligned = UtaTime.lineUp(japanese: ordered.map(\.original), translation: ordered.map(\.text), to: lines)
+            translation = aligned.translation
+            continues = aligned.continues
+        }
+        for (index, line) in lines.enumerated() {
+            let id = UtaTime.lineID(index, line)
+            // Not inside a run of lines that share one translated line.
+            guard translation[id] == nil, !continues.contains(id),
+                  index == 0 || !continues.contains(UtaTime.lineID(index - 1, lines[index - 1])),
+                  let text = musixmatch.translation[Musixmatch.key(line)] else { continue }
+            translation[id] = text
+        }
+        return (translation, continues)
+    }
+
+    /// Musixmatch's romaji by line (`Musixmatch.key`): word for word where its line is the same,
+    /// else the part of its lines this line covers (lined up like the translation), when that's
+    /// about as long as this app's own reading of the line (so a line it left out isn't half read).
+    nonisolated static func romaji(_ musixmatch: Musixmatch.Written, for lines: [String]) -> [String: String] {
+        var romaji = musixmatch.romaji
+        let ordered = musixmatch.romajiInOrder
+        guard !ordered.isEmpty else { return romaji }
+        let aligned = UtaTime.lineUp(japanese: ordered.map(\.original), romaji: ordered.map(\.text), to: lines).romaji
+        func letters(_ text: String) -> Int { text.filter(\.isLetter).count }
+        for line in lines {
+            let key = Musixmatch.key(line)
+            guard romaji[key] == nil, let text = aligned[key] else { continue }
+            let expected = Double(letters(Romaji.of(line) ?? ""))
+            let found = Double(letters(text))
+            if expected == 0 || (found >= expected * 0.6 && found <= expected * 1.6) { romaji[key] = text }
+        }
+        return romaji
     }
 
     private func remember(_ entry: Entry?, in file: URL) {
