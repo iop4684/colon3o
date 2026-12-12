@@ -75,6 +75,74 @@ enum Formatting {
         return short
     }
 
+    /// Dashes and the like that separate an album or artist name from a song's name in file
+    /// names, in their ASCII, typographic and full-width forms.
+    static let nameSeparators = CharacterSet(charactersIn: "-‐‑‒–—―−－~〜～:：|｜")
+    private static let nameOptions: String.CompareOptions = [.caseInsensitive, .widthInsensitive, .diacriticInsensitive]
+    private static let bracketPairs: [Character: Character] = [
+        "(": ")", "[": "]", "{": "}", "（": "）", "［": "］", "「": "」", "『": "』", "【": "】", "〔": "〕", "〈": "〉", "《": "》",
+    ]
+
+    /// The song's own name, without an album or artist name stuck to its start or end:
+    /// "車窓 - エルマ", "ヨルシカ – 車窓", "車窓－エルマ", "車窓 (エルマ)" and "エルマ 〜 車窓" all become
+    /// "車窓". Letter case, full/half width and accents don't matter, but there has to be a dash
+    /// (or brackets) between them, so "Lovesong" on the album "Love" stays as it is, and so does a
+    /// title track named like its album.
+    static func songTitle(_ title: String, without names: [String]) -> String {
+        let names = names
+            .map { $0.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .sorted { $0.count > $1.count }
+        var text = title.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespaces)
+        guard !names.isEmpty else { return text }
+        var changed = true
+        while changed {
+            changed = false
+            for name in names {
+                if let shorter = withoutName(name, in: text) {
+                    text = shorter
+                    changed = true
+                }
+            }
+        }
+        return text
+    }
+
+    /// `text` without `name` at its end or start (behind a separator or in brackets), or nil.
+    private static func withoutName(_ name: String, in text: String) -> String? {
+        let edges = CharacterSet.whitespaces.union(nameSeparators)
+        func kept(_ rest: Substring) -> String? {
+            let trimmed = rest.trimmingCharacters(in: edges)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        func separated(_ rest: Substring, atEnd: Bool) -> Bool {
+            let next = atEnd ? rest.last(where: { !$0.isWhitespace }) : rest.first(where: { !$0.isWhitespace })
+            guard let next else { return false }
+            return next.unicodeScalars.allSatisfy { nameSeparators.contains($0) }
+        }
+
+        // "Song - Album"
+        if let range = text.range(of: name, options: nameOptions.union([.anchored, .backwards])) {
+            let before = text[..<range.lowerBound]
+            if separated(before, atEnd: true), let rest = kept(before) { return rest }
+        }
+        // "Album - Song"
+        if let range = text.range(of: name, options: nameOptions.union(.anchored)) {
+            let after = text[range.upperBound...]
+            if separated(after, atEnd: false), let rest = kept(after) { return rest }
+        }
+        // "Song (Album)", "Song 「Album」"
+        if let close = text.last, let open = bracketPairs.first(where: { $0.value == close })?.key,
+           let openIndex = text.lastIndex(of: open) {
+            let inner = text[text.index(after: openIndex)..<text.index(before: text.endIndex)]
+            if inner.trimmingCharacters(in: .whitespaces).compare(name, options: nameOptions) == .orderedSame,
+               let rest = kept(text[..<openIndex]) {
+                return rest
+            }
+        }
+        return nil
+    }
+
     static func bytes(_ count: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: count), countStyle: .file)
     }

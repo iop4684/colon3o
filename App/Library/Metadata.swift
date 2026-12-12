@@ -39,7 +39,9 @@ enum MetadataReader {
 
         // Filename fallbacks: "01 - Title.mp3", "1-03 Title.flac", "03. Title.m4a"
         let parsed = parseFilename(url.deletingPathExtension().lastPathComponent)
-        if info.title?.isEmpty ?? true { info.title = parsed.title }
+        if info.title?.isEmpty ?? true {
+            info.title = Formatting.songTitle(parsed.title, without: [info.album, info.artist, info.albumArtist].compactMap { $0 })
+        }
         if info.trackNumber == nil { info.trackNumber = parsed.number }
         return info
     }

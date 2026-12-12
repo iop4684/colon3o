@@ -122,24 +122,39 @@ final class AlbumCompletenessStore: ObservableObject {
 
     private static func compare(_ album: Album, expected: [ExpectedTrack], source: String) -> AlbumCompleteness {
         let localFiles = Set(album.tracks.map { normalizeFilename($0.url.lastPathComponent) })
-        let localTitles = album.tracks.map { normalizeTitle($0.title) }.filter { !$0.isEmpty }
         let localNumbers = Set(album.tracks.compactMap { track in track.trackNumber.map { "\(track.discNumber ?? 1)-\($0)" } })
+
+        let names = nameVariants(album)
+        let localTitles = album.tracks.map { normalizeTitle(Formatting.songTitle($0.title, without: names)) }.filter { !$0.isEmpty }
 
         var missing: [MissingTrack] = []
         for entry in expected {
             if let filename = entry.filename, localFiles.contains(normalizeFilename(filename)) { continue }
-            let title = normalizeTitle(entry.title)
+            // File names often carry the album or artist name too ("車窓 - エルマ").
+            let shown = Formatting.songTitle(entry.title, without: names)
+            let title = normalizeTitle(shown)
             if !title.isEmpty, localTitles.contains(where: { local in
                 local == title || (min(local.count, title.count) >= 5 && (local.hasPrefix(title) || title.hasPrefix(local)))
             }) { continue }
             // Same disc/track number and no title to go on: assume it's there.
             if title.isEmpty, let number = entry.number, localNumbers.contains("\(entry.disc)-\(number)") { continue }
             missing.append(MissingTrack(id: "\(entry.disc)-\(entry.number ?? 0)-\(entry.title)", disc: entry.disc,
-                                        number: entry.number, title: entry.title, duration: entry.duration,
+                                        number: entry.number, title: shown, duration: entry.duration,
                                         source: entry.source))
         }
         return AlbumCompleteness(missing: missing, expectedCount: max(expected.count, album.tracks.count),
                                  sourceDescription: source, localCount: album.tracks.count)
+    }
+
+    /// The album's and artists' names as they may turn up in song titles: also without a
+    /// trailing "(Deluxe)", "[2019]" or " - EP".
+    static func nameVariants(_ album: Album) -> [String] {
+        var names = [album.title, album.artist] + album.tracks.map(\.artist)
+        let bare = album.title
+            .replacingOccurrences(of: #"\s*[(\[（［【][^)\]）］】]*[)\]）］】]\s*$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+[-–—]\s+(EP|Single)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        if bare != album.title { names.append(bare) }
+        return Array(Set(names.map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= 1 }))
     }
 
     static func normalizeTitle(_ title: String) -> String {
@@ -196,6 +211,9 @@ struct FolderListing: Codable {
                 return (entry.number ?? again.number, again.title)
             }
         }
+        if let suffix = Self.sharedSuffix(parsed.map(\.title)) {
+            parsed = parsed.map { ($0.number, String($0.title.dropLast(suffix.count))) }
+        }
         return zip(files, zip(shared, parsed)).map { file, pair in
             let (sharedFile, entry) = pair
             return ExpectedTrack(disc: 1, number: entry.number, title: entry.title,
@@ -209,15 +227,27 @@ struct FolderListing: Codable {
     /// after it in each), or nil.
     static func sharedPrefix(_ titles: [String]) -> String? {
         guard titles.count >= 2, let first = titles.first else { return nil }
-        var candidates: [String] = []
-        var search = first.startIndex
-        while let range = first.range(of: " - ", range: search..<first.endIndex) {
-            candidates.append(String(first[..<range.upperBound]))
-            search = range.upperBound
-        }
+        let candidates = separatorRanges(in: first).map { String(first[..<$0.upperBound]) }
         return candidates.reversed().first { prefix in
             titles.allSatisfy { $0.hasPrefix(prefix) && $0.count > prefix.count }
         }
+    }
+
+    /// The longest " - …" that every title ends with, like sharedPrefix (catches an album name
+    /// at the end even when it's spelled differently from the album's tag), or nil.
+    static func sharedSuffix(_ titles: [String]) -> String? {
+        guard titles.count >= 2, let first = titles.first else { return nil }
+        let candidates = separatorRanges(in: first).map { String(first[$0.lowerBound...]) }
+        return candidates.first { suffix in
+            titles.allSatisfy { $0.hasSuffix(suffix) && $0.count > suffix.count }
+        }
+    }
+
+    /// Where " - ", " – ", "－" and the like split a file name, in order.
+    private static func separatorRanges(in text: String) -> [Range<String.Index>] {
+        guard let regex = try? NSRegularExpression(pattern: #"\s+[-‐‒–—―−~]+\s+|\s*[－〜～｜]+\s*"#) else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            .compactMap { Range($0.range, in: text) }
     }
 }
 
