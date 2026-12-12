@@ -219,7 +219,9 @@ struct LyricsView: View {
         let shown = merge ? Self.merged(fetched, human: human) : (fetched, Self.translations(fetched, from: human.translation), [:])
         lyrics = shown.0
         translations = showTranslation ? shown.1 : [:]
-        let lines = human.lines.merging(shown.2) { written, _ in written }
+        // A merged block's romaji is its lines' own, ahead of another source's romaji for the
+        // block as one line (Musixmatch's, when its line is the whole block), so UtaTime's wins.
+        let lines = human.lines.merging(shown.2) { _, merged in merged }
         let result = shown.0
         let written = await Task.detached(priority: .userInitiated) { Self.romanize(result, human: lines) }.value
         guard loadToken == token else { return }
@@ -263,8 +265,15 @@ struct LyricsView: View {
             let translated = group.compactMap { human.translation[UtaTime.lineID($0, texts[$0])] }
             if !translated.isEmpty { translations[newIndex] = translated.joined(separator: " ") }
             if group.count > 1 {
-                let parts = group.compactMap { human.lines[Musixmatch.key(texts[$0])] }
-                if parts.count == group.count { romaji[Musixmatch.key(text)] = parts.joined(separator: " ") }
+                // Each line's own romaji (UtaTime's, which matched them one by one), joined. A line
+                // without any is read by this app, unless another source has the whole block as one.
+                let parts = group.map { human.lines[Musixmatch.key(texts[$0])] }
+                let found = parts.compactMap { $0 }.count
+                if found == group.count || (found > 0 && human.lines[Musixmatch.key(text)] == nil) {
+                    romaji[Musixmatch.key(text)] = zip(group, parts)
+                        .compactMap { index, written in written ?? Romaji.of(texts[index]) }
+                        .joined(separator: " ")
+                }
             }
         }
         switch lyrics {

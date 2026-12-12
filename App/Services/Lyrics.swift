@@ -336,19 +336,20 @@ actor LyricsService {
         // "-romaji13": a partial Musixmatch translation gives way to a fuller one.
         // "-romaji15": UtaTime first for romaji and translation, Musixmatch filling in.
         // "-romaji16": lines written a little differently from UtaTime's still matched (closest fit).
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji16.json")
+        // "-romaji17": Musixmatch's "kun" for a 君 on its own read "kimi".
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji17.json")
     }
 
     private var removedOldRomanizationFiles = false
 
-    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji15.json"), once.
+    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji16.json"), once.
     private func removeOldRomanizationFiles() {
         guard !removedOldRomanizationFiles else { return }
         removedOldRomanizationFiles = true
         let folder = directory
         Task.detached(priority: .background) {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|1[0-5])?\.json$"#))
+            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|1[0-6])?\.json$"#))
             var removed = 0
             for name in names where old?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
                 if (try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))) != nil { removed += 1 }
@@ -553,6 +554,14 @@ actor LyricsService {
     /// about as long as this app's own reading of the line (so a line it left out isn't half read).
     nonisolated static func romaji(_ musixmatch: Musixmatch.Written, for lines: [String]) -> [String: String] {
         var romaji = musixmatch.romaji
+        // Musixmatch's romaji reads every 君 as the "-kun" after a name; on its own it's "kimi".
+        var originals: [String: String] = [:]
+        for pair in musixmatch.romajiInOrder { originals[Musixmatch.key(pair.original)] = pair.original }
+        for line in lines { originals[Musixmatch.key(line)] = line }
+        func fixed(_ text: String, _ key: String) -> String {
+            originals[key].map { Romaji.kimi(in: text, for: $0) } ?? text
+        }
+        for (key, text) in romaji { romaji[key] = fixed(text, key) }
         let ordered = musixmatch.romajiInOrder
         guard !ordered.isEmpty else { return romaji }
         let aligned = UtaTime.lineUp(japanese: ordered.map(\.original), romaji: ordered.map(\.text), to: lines).romaji
@@ -562,7 +571,7 @@ actor LyricsService {
             guard romaji[key] == nil, let text = aligned[key] else { continue }
             let expected = Double(letters(Romaji.of(line) ?? ""))
             let found = Double(letters(text))
-            if expected == 0 || (found >= expected * 0.6 && found <= expected * 1.6) { romaji[key] = text }
+            if expected == 0 || (found >= expected * 0.6 && found <= expected * 1.6) { romaji[key] = Romaji.kimi(in: text, for: line) }
         }
         return romaji
     }

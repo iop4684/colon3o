@@ -75,6 +75,49 @@ enum Romaji {
         return written
     }
 
+    /// Romaji from another site that reads 君 as "kun" where it stands on its own ("kimi", you).
+    /// 君 is "kun" only as a name suffix, written straight after the name (田中君, ケン君); after a
+    /// particle, a space or at the start of a line it's "kimi". The romaji's kun/kimi words are
+    /// matched to the line's 君s in order when there are as many; otherwise every "kun" becomes
+    /// "kimi" only when no 君 in the line follows a name. 君ら and 君達 ("kunra") are fixed too.
+    static func kimi(in written: String, for japanese: String) -> String {
+        let characters = Array(japanese)
+        var standsAlone: [Bool] = []
+        for (index, character) in characters.enumerated() where character == "君" {
+            let previous = index > 0 ? characters[index - 1] : nil
+            // 今君に, 僕君: a word that's never a name.
+            standsAlone.append(!(previous.map { isNameCharacter($0) && !notNames.contains($0) } ?? false))
+        }
+        guard standsAlone.contains(true) else { return written }
+        var words = written.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        func letters(_ word: String) -> String { word.lowercased().filter(\.isLetter) }
+        let forms = ["kun", "kunra", "kuntachi", "kimi", "kimira", "kimitachi"]
+        let found = words.indices.filter { forms.contains(letters(words[$0])) }
+        func toKimi(_ word: String) -> String {
+            guard let range = word.range(of: "kun", options: .caseInsensitive) else { return word }
+            let kimi = word[range].first?.isUppercase == true ? "Kimi" : "kimi"
+            return word.replacingCharacters(in: range, with: kimi)
+        }
+        if found.count == standsAlone.count {
+            for (index, alone) in zip(found, standsAlone) where alone { words[index] = toKimi(words[index]) }
+        } else if !standsAlone.contains(false) {
+            for index in found { words[index] = toKimi(words[index]) }
+        }
+        return words.joined(separator: " ")
+    }
+
+    /// Kanji often written right before a 君 meaning "you" that no name ends with.
+    private static let notNames: Set<Character> = ["今", "僕", "私", "俺", "夜", "朝", "昼", "日", "時", "夏", "冬", "春", "秋", "空", "夢", "愛", "嗚", "呼"]
+
+    /// A character a name can end with: kanji, katakana or a Latin letter (not a particle or a space).
+    private static func isNameCharacter(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first else { return false }
+        let value = scalar.value
+        return (0x4E00...0x9FFF).contains(value) || (0x3400...0x4DBF).contains(value)
+            || (0x30A1...0x30FA).contains(value) || value == 0x30FC
+            || (character.isLetter && character.isASCII)
+    }
+
     /// The line's romaji, word by word, each tied to the characters it reads, so it can be lit in
     /// time with them. nil when the text has no Japanese in it.
     static func pieces(_ text: String) -> [Piece]? {
