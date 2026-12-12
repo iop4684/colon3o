@@ -429,7 +429,9 @@ struct LyricsView: View {
                         guard !Task.isCancelled else { return }
                         userScrolling = false
                         withAnimation(.easeInOut(duration: 0.4)) { browsing = false }
-                        withAnimation(Self.glide) { scroll.scrollTo(id: currentLine, anchor: Self.anchorPoint) }
+                        withAnimation(Self.glide) {
+                            if currentLine < 0 { scroll.scrollTo(edge: .top) } else { scroll.scrollTo(id: currentLine, anchor: Self.anchorPoint) }
+                        }
                     }
                 default:
                     break
@@ -445,8 +447,16 @@ struct LyricsView: View {
             .onChange(of: active, initial: true) { oldValue, newValue in
                 currentLine = newValue
                 // While you're reading elsewhere, stay where you are.
-                guard !userScrolling, newValue >= 0 else { return }
-                if oldValue == newValue {
+                guard !userScrolling else { return }
+                if newValue < 0 {
+                    // Back before the first line (a replay, repeat one, or a seek to the start):
+                    // return to the top instead of staying wherever the song had got to.
+                    if oldValue == newValue {
+                        scroll.scrollTo(edge: .top)
+                    } else {
+                        withAnimation(Self.glide) { scroll.scrollTo(edge: .top) }
+                    }
+                } else if oldValue == newValue {
                     scroll.scrollTo(id: newValue, anchor: Self.anchorPoint)
                 } else {
                     withAnimation(Self.glide) { scroll.scrollTo(id: newValue, anchor: Self.anchorPoint) }
