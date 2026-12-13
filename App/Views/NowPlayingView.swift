@@ -69,7 +69,7 @@ struct NowPlayingView: View {
                     .overlay(alignment: .bottom) {
                         if mode == .lyrics, let lyricsCredit {
                             Text(lyricsCredit.text)
-                                .font(.caption2)
+                                .font(.system(size: 9))
                                 .foregroundStyle(.white.opacity(0.4))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
