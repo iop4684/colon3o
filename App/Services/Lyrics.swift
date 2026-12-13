@@ -65,6 +65,10 @@ struct ManualTranslation: Codable {
     var translation: [String: String]
     var continues: Set<String>
     var source: String
+    /// The page's own lines, so the translation is lined up again with the lyrics each time
+    /// (matching gets better, and the lyrics can change). Missing on ones saved before.
+    var japanese: [String]? = nil
+    var translated: [String]? = nil
 }
 
 /// Where one source's lookup stands, for the loading screen.
@@ -337,19 +341,20 @@ actor LyricsService {
         // "-romaji15": UtaTime first for romaji and translation, Musixmatch filling in.
         // "-romaji16": lines written a little differently from UtaTime's still matched (closest fit).
         // "-romaji17": Musixmatch's "kun" for a 君 on its own read "kimi".
-        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji17.json")
+        // "-romaji18": a line ending in a repeated phrase (見たいだけ 見たいだけ) matched without it.
+        directory.appendingPathComponent(MD5.hex(cacheKey) + "-romaji18.json")
     }
 
     private var removedOldRomanizationFiles = false
 
-    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji16.json"), once.
+    /// Saved romaji from before the current format ("-romaji.json" up to "-romaji17.json"), once.
     private func removeOldRomanizationFiles() {
         guard !removedOldRomanizationFiles else { return }
         removedOldRomanizationFiles = true
         let folder = directory
         Task.detached(priority: .background) {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|1[0-6])?\.json$"#))
+            let old = (try? NSRegularExpression(pattern: #"-romaji([1-9]|1[0-7])?\.json$"#))
             var removed = 0
             for name in names where old?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
                 if (try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))) != nil { removed += 1 }
@@ -391,7 +396,12 @@ actor LyricsService {
         let sung = max(lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0 != "♪" }.count, 1)
         let partial = Double(result.translation.count) / Double(sung) < 0.8
         if pick == .lyricsTranslate || (pick == nil && partial), let data = try? Data(contentsOf: manualTranslationFile(cacheKey)),
-           let manual = try? JSONDecoder().decode(ManualTranslation.self, from: data) {
+           var manual = try? JSONDecoder().decode(ManualTranslation.self, from: data) {
+            if let japanese = manual.japanese, let translated = manual.translated, japanese.count == translated.count {
+                let again = UtaTime.lineUp(japanese: japanese, translation: translated, to: lines)
+                manual.translation = again.translation
+                manual.continues = again.continues
+            }
             let ids = Set(lines.enumerated().map { UtaTime.lineID($0.offset, $0.element) })
             let fitting = manual.translation.filter { ids.contains($0.key) }
             if pick == .lyricsTranslate || fitting.count > result.translation.count {

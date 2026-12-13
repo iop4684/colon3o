@@ -137,7 +137,8 @@ enum UtaTime {
     /// words of a line it shares with the next synced line. A line written a little differently
     /// (another kanji, a kana more or less, an "あぁ" UtaTime leaves out) still matches: the
     /// closest place is used, and characters at either end that UtaTime doesn't have are read by
-    /// this app. Each of UtaTime's translated lines goes to the synced line where it ends.
+    /// this app. A phrase the line sings twice at its end (見たいだけ 見たいだけ) still matches where
+    /// UtaTime writes it once. Each of UtaTime's translated lines goes to the synced line where it ends.
     private static func align(japanese: [String], romaji: [String]?, translation: [String]?,
                               to song: [String]) -> (romaji: [String: String], translation: [String: String], continues: Set<String>,
                                                      matched: Int, total: Int) {
@@ -177,19 +178,34 @@ enum UtaTime {
         var matched = 0, total = 0
         var cursor = 0
         // Where each song line sits in UtaTime's text, in song order.
-        var placed: [(line: Int, hit: Hit, clean: String, needle: Keyed)] = []
+        // A phrase sung again at the end of a line (見たいだけ 見たいだけ) is often written once on
+        // UtaTime: the line is found without it, and its romaji repeated after it unless UtaTime
+        // has it too.
+        var placed: [(line: Int, hit: Hit, clean: String, needle: Keyed, echo: Echo?)] = []
         for (lineIndex, line) in song.enumerated() where Romaji.containsJapanese(line) {
-            let clean = withoutReadings(line)
+            let (clean, echo) = withoutEcho(withoutReadings(line))
             let needle = keyed(clean)
             guard !needle.characters.isEmpty else { continue }
             total += 1
-            guard let hit = locate(needle.characters, in: stream, from: cursor) else { continue }
+            guard var hit = locate(needle.characters, in: stream, from: cursor) else { continue }
+            var repeated = echo
+            if var found = repeated {
+                // UtaTime writes the repeat as well: it's part of this line.
+                let last = owner[hit.end - 1]
+                while found.times > 0, hit.end + found.characters.count <= stream.count,
+                      stream[hit.end..<hit.end + found.characters.count].elementsEqual(found.characters),
+                      owner[hit.end + found.characters.count - 1] == last {
+                    hit.end += found.characters.count
+                    found.times -= 1
+                }
+                repeated = found.times > 0 ? found : nil
+            }
             cursor = hit.end
             matched += 1
-            placed.append((lineIndex, hit, clean, needle))
+            placed.append((lineIndex, hit, clean, needle, repeated))
         }
         for (order, entry) in placed.enumerated() {
-            let (lineIndex, hit, clean, needle) = entry
+            let (lineIndex, hit, clean, needle, echo) = entry
             let start = hit.start, end = hit.end  // End exclusive.
             let first = owner[start], last = owner[end - 1]
             let line = song[lineIndex]
@@ -229,9 +245,49 @@ enum UtaTime {
                 let from = needle.offsets[needle.characters.count - hit.tail]
                 if let read = Romaji.of(String(decoding: utf16[from...], as: UTF16.self)) { parts.append(read) }
             }
+            // The repeat UtaTime doesn't write: the last words, as many as read about as long as it.
+            if let echo, !parts.isEmpty {
+                let target = letters(Romaji.of(echo.text) ?? echo.text)
+                var count = 1, sum = letters(parts[parts.count - 1])
+                while count < parts.count, abs(sum + letters(parts[parts.count - 1 - count]) - target) < abs(sum - target) {
+                    sum += letters(parts[parts.count - 1 - count])
+                    count += 1
+                }
+                let words = Array(parts.suffix(count))
+                for _ in 0..<echo.times { parts += words }
+            }
             if !parts.isEmpty { romajiResult[key] = parts.joined(separator: " ") }
         }
         return (romajiResult, translationResult, continues, matched, total)
+    }
+
+    /// A phrase repeated at the end of a line after a space or 、, as sung (見たいだけ 見たいだけ).
+    private struct Echo {
+        var text: String
+        var characters: [Character]
+        var times: Int
+    }
+
+    /// The line without the phrases at its end that repeat what comes right before them.
+    private static func withoutEcho(_ line: String) -> (String, Echo?) {
+        let separators = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "、,"))
+        func trimmedEnd(_ text: String) -> String {
+            var text = text
+            while let last = text.unicodeScalars.last, separators.contains(last) { text.unicodeScalars.removeLast() }
+            return text
+        }
+        var body = trimmedEnd(line)
+        var echo: Echo?
+        while let split = body.rangeOfCharacter(from: separators, options: .backwards) {
+            let tail = String(body[split.upperBound...])
+            let head = trimmedEnd(String(body[..<split.lowerBound]))
+            let tailKey = keyed(tail).characters, headKey = keyed(head).characters
+            guard tailKey.count >= 2, headKey.count >= tailKey.count, headKey.suffix(tailKey.count).elementsEqual(tailKey),
+                  echo.map({ $0.characters == tailKey }) ?? true else { break }
+            echo = Echo(text: tail, characters: tailKey, times: (echo?.times ?? 0) + 1)
+            body = head
+        }
+        return echo == nil ? (line, nil) : (body, echo)
     }
 
     /// Where a song line sits in UtaTime's text: `start..<end` in the stream, and how many of the
