@@ -813,18 +813,39 @@ private struct WordSweepRenderer: TextRenderer {
         // The rise follows the highlight: each character lifts as the sweep reaches it, but with
         // its timing averaged with its neighbours', so a burst of quick words rolls up as one
         // even wave instead of popping.
+        //
+        // A word can come in several runs: when it wraps onto the next row (a merged line's part
+        // with no word timings is one long word), or where the font changes inside it. Its time is
+        // shared across its runs in order by width, so the next row only starts once the row
+        // before it is sung, instead of every row sweeping at once.
+        var wordWidth: [Int: CGFloat] = [:]
+        var runBefore: [CGFloat] = []  // Width of the same word's runs before each run, in order.
+        for line in layout {
+            for run in line {
+                guard let sweep = run[WordSweep.self] else {
+                    runBefore.append(0)
+                    continue
+                }
+                runBefore.append(wordWidth[sweep.index, default: 0])
+                wordWidth[sweep.index, default: 0] += run.typographicBounds.rect.width
+            }
+        }
         var reached: [Double] = []
+        var runIndex = 0
         for line in layout {
             for run in line {
                 let sweep = run[WordSweep.self]
                 let bounds = run.typographicBounds.rect
+                let before = runBefore[runIndex]
+                runIndex += 1
                 for slice in run {
                     guard let sweep else {
                         reached.append(reached.last ?? now)
                         continue
                     }
                     let glyph = slice.typographicBounds.rect
-                    let share = bounds.width > 0 ? Double((glyph.midX - bounds.minX) / bounds.width) : 0
+                    let total = wordWidth[sweep.index, default: 0]
+                    let share = total > 0 ? Double((before + glyph.midX - bounds.minX) / total) : 0
                     reached.append(sweep.start + share * sweep.span)
                 }
             }
@@ -834,16 +855,24 @@ private struct WordSweepRenderer: TextRenderer {
             return window.reduce(0, +) / Double(window.count)
         }
         var glyphIndex = 0
+        runIndex = 0
 
         for line in layout {
             for run in line {
+                let before = runBefore[runIndex]
+                runIndex += 1
                 guard let sweep = run[WordSweep.self] else {
                     glyphIndex += run.count
                     context.draw(run)
                     continue
                 }
                 let bounds = run.typographicBounds.rect
-                let progress = min(max((now - sweep.start) / max(sweep.span, 0.05), 0), 1)
+                let wordProgress = min(max((now - sweep.start) / max(sweep.span, 0.05), 0), 1)
+                // This run's own share of the word: it starts once the runs before it are done.
+                let total = wordWidth[sweep.index, default: 0]
+                let progress = total > 0 && bounds.width > 0
+                    ? min(max((Double(total) * wordProgress - Double(before)) / Double(bounds.width), 0), 1)
+                    : wordProgress
                 let word = context
 
                 // The sweep's soft leading edge, in this run's coordinates.
