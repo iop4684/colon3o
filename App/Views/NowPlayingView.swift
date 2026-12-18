@@ -58,9 +58,10 @@ struct NowPlayingView: View {
                         }
                 case .queue:
                     titleRow(track, compact: true)
-                    QueueView()
+                    // Pulled down by its "Up Next" row: a strip over it covered the shuffle, repeat
+                    // and Autoplay buttons, so they couldn't be tapped.
+                    QueueView(pullToClose: pullGesture(minimumDistance: 8))
                         .padding(.horizontal, -28)
-                        .overlay(alignment: .top) { pullStrip }
                 }
                 ScrubBar()
                     .padding(.top, mode == .artwork ? 0 : 8)
@@ -125,7 +126,8 @@ struct NowPlayingView: View {
         }
     }
 
-    /// A strip over the top of the lyrics and queue that closes the player when pulled down. The
+    /// A strip over the top of the lyrics that closes the player when pulled down (the queue is
+    /// pulled by its "Up Next" row instead, which has buttons a strip would cover). The
     /// system pull-down works on the header above but not on the lyrics or queue, which scroll,
     /// so with them open the area to grab was only the header; this makes it about 80 pt taller.
     /// (Scrolling and tapping the lyrics works everywhere below it.)
@@ -133,21 +135,27 @@ struct NowPlayingView: View {
         Color.clear
             .frame(height: 80)
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                    .onChanged { value in
-                        let down = value.translation.height
-                        guard pull > 0 || (down > 6 && down > abs(value.translation.width)) else { return }
-                        pull = max(down, 0)
+            .gesture(pullGesture(minimumDistance: 0))
+    }
+
+    /// Pulling down far or fast enough closes the player; otherwise it springs back. With a
+    /// minimum distance, taps still reach buttons under it.
+    private func pullGesture(minimumDistance: CGFloat) -> AnyGesture<DragGesture.Value> {
+        AnyGesture(
+            DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
+                .onChanged { value in
+                    let down = value.translation.height
+                    guard pull > 0 || (down > 6 && down > abs(value.translation.width)) else { return }
+                    pull = max(down, 0)
+                }
+                .onEnded { value in
+                    if pull > 70 || (pull > 12 && value.predictedEndTranslation.height > 220) {
+                        router.showPlayer = false
+                    } else if pull > 0 {
+                        withAnimation(.interpolatingSpring(stiffness: 260, damping: 26)) { pull = 0 }
                     }
-                    .onEnded { value in
-                        if pull > 70 || (pull > 12 && value.predictedEndTranslation.height > 220) {
-                            router.showPlayer = false
-                        } else if pull > 0 {
-                            withAnimation(.interpolatingSpring(stiffness: 260, damping: 26)) { pull = 0 }
-                        }
-                    }
-            )
+                }
+        )
     }
 
     /// The lyrics button: romaji and translation, and which source the lyrics and translation
@@ -608,6 +616,12 @@ struct QueueView: View {
     @EnvironmentObject private var library: LibraryStore
     /// The suggestion whose Download button was tapped, waiting for confirmation.
     @State private var confirming: AutoplayItem?
+    /// Closes the player when the "Up Next" row is pulled down.
+    let pullToClose: AnyGesture<DragGesture.Value>
+
+    init(pullToClose: AnyGesture<DragGesture.Value>) {
+        self.pullToClose = pullToClose
+    }
 
     private var showsAutoplay: Bool { player.autoplay && player.repeatMode == .off }
 
@@ -624,6 +638,9 @@ struct QueueView: View {
                     .accessibilityLabel("Autoplay")
             }
             .padding(.horizontal, 28)
+            // The whole row can be grabbed, under the buttons, so they still take taps.
+            .contentShape(Rectangle())
+            .gesture(pullToClose)
 
             if player.upNext.isEmpty, !showsAutoplay || player.autoplayUpcoming.isEmpty {
                 Spacer()
