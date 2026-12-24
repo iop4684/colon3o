@@ -2,8 +2,8 @@ import SoulseekKit
 import SwiftUI
 
 struct SearchView: View {
-    @EnvironmentObject private var soulseek: SoulseekModel
-    @EnvironmentObject private var router: AppRouter
+    @Environment(SoulseekModel.self) private var soulseek
+    @Environment(AppRouter.self) private var router
     @State private var query = ""
     @State private var showFilters = false
     /// A pasted streaming link being looked up, what it turned out to be, or why it failed.
@@ -61,7 +61,7 @@ struct SearchView: View {
                 if new.count - old.count > 8, SongLinkResolver.isLink(new) { submit(new) }
                 if new.isEmpty, linkLookup != nil { linkLookup = nil }
             }
-            .onReceive(router.$pendingSearch) { pending in
+            .onChange(of: router.pendingSearch, initial: true) { _, pending in
                 // colon3://search?q=… from Shortcuts.
                 guard let pending else { return }
                 query = pending
@@ -191,7 +191,7 @@ struct FolderRow: View {
 
 struct FolderDetailView: View {
     let folderID: String
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
     @AppStorage(AppSettings.wholeFolderKey) private var alwaysWholeFolder = false
 
     /// Songs in the folder the search didn't match, once fetched.
@@ -309,7 +309,7 @@ struct FileRow: View {
     let folderImages: [SharedFile]
     /// The file's name without what the whole folder's names share.
     var displayName: String?
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
 
     var body: some View {
         HStack {
@@ -357,11 +357,12 @@ struct FileRow: View {
 }
 
 struct SearchFiltersView: View {
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
     @Environment(\.dismiss) private var dismiss
     @AppStorage(AppSettings.wholeFolderKey) private var wholeFolder = false
 
     var body: some View {
+        @Bindable var soulseek = soulseek
         NavigationStack {
             Form {
                 Section {
@@ -433,9 +434,10 @@ struct SearchFiltersView: View {
 /// One-tap sort and filter controls above the results.
 struct FilterChips: View {
     @Binding var showAll: Bool
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
 
     var body: some View {
+        @Bindable var soulseek = soulseek
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Menu {

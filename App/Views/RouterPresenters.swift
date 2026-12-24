@@ -7,13 +7,14 @@ import SwiftUI
 struct RouterPresenters: ViewModifier {
     let active: Bool
 
-    @EnvironmentObject private var router: AppRouter
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(AppRouter.self) private var router
+    @Environment(LibraryStore.self) private var library
     @EnvironmentObject private var playlists: PlaylistStore
     @EnvironmentObject private var backup: BackupService
     @State private var photoItem: PhotosPickerItem?
 
     func body(content: Content) -> some View {
+        @Bindable var router = router
         content
             .sheet(item: active ? $router.playlistRequest : .constant(nil)) { request in
                 AddToPlaylistSheet(request: request)

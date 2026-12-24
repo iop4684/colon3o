@@ -6,12 +6,12 @@ struct MiniPlayerContent: View {
     let compact: Bool
     let open: () -> Void
 
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
 
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
-                if let image = player.artwork {
+                if let image = player.artworkSmall ?? player.artwork {
                     Image(uiImage: image).resizable().scaledToFill()
                 } else {
                     ArtworkPlaceholder()
@@ -123,7 +123,7 @@ enum MiniPlayerStyle {
 struct FallbackMiniPlayer: ViewModifier {
     let open: () -> Void
     let zoom: Namespace.ID
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
 
     @ViewBuilder
     func body(content: Content) -> some View {

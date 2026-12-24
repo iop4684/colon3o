@@ -42,10 +42,11 @@ final class TransferMonitor {
             Task { await stale.end(nil, dismissalPolicy: .immediate) }
         }
 
-        soulseek.$downloads
-            .combineLatest(soulseek.$uploads, player.$isPlaying, soulseek.$isImportingPlaylist)
+        soulseek.transfersChanged
+            .merge(with: player.playingChanged)
+            .prepend(())
             .throttle(for: .seconds(1.5), scheduler: DispatchQueue.main, latest: true)
-            .sink { [weak self] _, _, _, _ in
+            .sink { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
             }
             .store(in: &subscriptions)

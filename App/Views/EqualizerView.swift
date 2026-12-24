@@ -2,7 +2,7 @@ import SwiftUI
 
 struct EqualizerView: View {
     @ObservedObject var equalizer: Equalizer
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
     @State private var naming = false
     @State private var newName = ""

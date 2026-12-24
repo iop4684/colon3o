@@ -1,9 +1,11 @@
 import Foundation
+import Observation
 
 /// Listening and sharing statistics, kept on the phone only (stats.json in Application Support).
 /// Listening time is counted while audio actually plays, so seeking doesn't inflate it.
 @MainActor
-final class StatsStore: ObservableObject {
+@Observable
+final class StatsStore {
     struct TrackStat: Codable {
         var plays: Int
         var seconds: Double
@@ -59,14 +61,22 @@ final class StatsStore: ObservableObject {
     }
 
     /// Bumped on saves so open stats screens refresh (not on every listening tick).
-    @Published private(set) var revision = 0
+    private(set) var revision = 0
     /// Since the app launched; shown while seeding.
-    @Published private(set) var sessionUploadedBytes: UInt64 = 0
-    @Published private(set) var sessionUploadedFiles = 0
-    @Published private(set) var sessionDownloadedBytes: UInt64 = 0
+    private(set) var sessionUploadedBytes: UInt64 = 0
+    private(set) var sessionUploadedFiles = 0
+    private(set) var sessionDownloadedBytes: UInt64 = 0
 
-    private var stored = Stored()
-    private var saveScheduled = false
+    @ObservationIgnored private var storage = Stored()
+    /// Views that read any of it watch `revision`, not every tick of listening.
+    private var stored: Stored {
+        get {
+            _ = revision
+            return storage
+        }
+        _modify { yield &storage }
+    }
+    @ObservationIgnored private var saveScheduled = false
     private let fileURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("stats.json")
 
@@ -170,6 +180,8 @@ final class StatsStore: ObservableObject {
     var distinctSongs: Int { stored.tracks.values.filter { $0.plays > 0 }.count }
 
     func plays(of track: Track) -> Int { stored.tracks[track.id]?.plays ?? 0 }
+    /// Every song's play count, by id (for sorting a list away from the main thread).
+    func playCounts() -> [String: Int] { stored.tracks.mapValues(\.plays) }
     func stat(of trackID: String) -> TrackStat? { stored.tracks[trackID] }
     var totalFullListens: Int { stored.tracks.values.reduce(0) { $0 + ($1.fullListens ?? 0) } }
     var totalSkips: Int { stored.tracks.values.reduce(0) { $0 + ($1.skips ?? 0) } }

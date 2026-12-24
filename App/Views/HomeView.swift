@@ -12,11 +12,11 @@ enum HomeRoute: Hashable {
 /// releases and what you played lately, in the order set in Settings › Appearance › Home Sections.
 struct HomeView: View {
     @EnvironmentObject private var trending: TrendingStore
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
     /// Observed so shelves update ("in library", recently played) after downloads and scans.
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var soulseek: SoulseekModel
-    @EnvironmentObject private var stats: StatsStore
+    @Environment(LibraryStore.self) private var library
+    @Environment(SoulseekModel.self) private var soulseek
+    @Environment(StatsStore.self) private var stats
 
     @AppStorage(HomeSection.orderKey) private var orderRaw = ""
     @AppStorage(HomeSection.hiddenKey) private var hiddenRaw = ""
@@ -208,9 +208,9 @@ struct ChartSongRow: View {
     let list: [ChartEntry]
 
     @EnvironmentObject private var trending: TrendingStore
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
     /// Observed so the row notices when the song lands in the library.
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
 
     var body: some View {
         let track = trending.libraryTrack(for: entry)
@@ -368,8 +368,8 @@ private struct ReleaseCard: View {
     let inShelf: Bool
 
     @EnvironmentObject private var trending: TrendingStore
-    @EnvironmentObject private var router: AppRouter
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(AppRouter.self) private var router
+    @Environment(LibraryStore.self) private var library
 
     var body: some View {
         let owned = trending.libraryAlbum(for: album)
@@ -429,10 +429,10 @@ private struct ReleaseDetailView: View {
     let album: ChartAlbum
 
     @EnvironmentObject private var trending: TrendingStore
-    @EnvironmentObject private var player: Player
-    @EnvironmentObject private var router: AppRouter
+    @Environment(Player.self) private var player
+    @Environment(AppRouter.self) private var router
     /// Observed so ticks appear as downloads land.
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
     @State private var tracks: [ReleaseTrack]?
     @State private var error: String?
 
@@ -630,7 +630,7 @@ private struct PlayedCard: View {
     let item: LibraryItem
     let inShelf: Bool
 
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
 
     var body: some View {
         let card = VStack(alignment: .leading, spacing: 3) {
@@ -662,8 +662,8 @@ private struct PlayedCard: View {
 
 /// Everything in Recently Played.
 private struct RecentlyPlayedGrid: View {
-    @EnvironmentObject private var stats: StatsStore
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(StatsStore.self) private var stats
+    @Environment(LibraryStore.self) private var library
 
     var body: some View {
         ScrollView {

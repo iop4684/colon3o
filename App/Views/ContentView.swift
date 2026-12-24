@@ -5,16 +5,17 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var downloadBadge: DownloadBadge
     @EnvironmentObject private var nowPlaying: NowPlayingState
-    @Environment(\.playerActions) private var playerActions
-    @EnvironmentObject private var router: AppRouter
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(AppRouter.self) private var router
     @EnvironmentObject private var updates: UpdateChecker
     @AppStorage(AccentPalette.storageKey) private var accentHex = AccentPalette.defaultHex
+    /// The frame rate over the tabs too, when it's on in the player's ••• menu (Performance Test).
+    @AppStorage(PerformanceTest.meterKey) private var showMeter = false
     /// Links the mini player pill and the full player, so the player zooms out of the pill and
     /// shrinks back into it when pulled down (Apple Music's transition).
     @Namespace private var playerZoom
 
     var body: some View {
+        @Bindable var router = router
         TabView(selection: $router.tab) {
             Tab("Downloads", systemImage: "arrow.down.circle", value: AppTab.downloads) {
                 DownloadsView().modifier(FallbackMiniPlayer(open: openPlayer, zoom: playerZoom))
@@ -39,7 +40,10 @@ struct ContentView: View {
                 .navigationTransition(.zoom(sourceID: MiniPlayerZoom.id, in: playerZoom))
                 .tint(Color(hex: accentHex))
         }
-        .onChange(of: library.artworkRevision) { _, _ in playerActions.player?.reloadArtwork() }
+        .background { PlayerArtworkFollower() }
+        .overlay(alignment: .topLeading) {
+            if showMeter, !router.showPlayer { FrameMeterBadge().padding(.leading, 16).padding(.top, 2) }
+        }
         .tint(Color(hex: accentHex))
     }
 
@@ -48,9 +52,21 @@ struct ContentView: View {
     }
 }
 
+/// Reloads the player's cover when covers may have changed. Apart from ContentView, which would
+/// otherwise redraw all the tabs each time.
+private struct PlayerArtworkFollower: View {
+    @Environment(LibraryStore.self) private var library
+    @Environment(\.playerActions) private var playerActions
+
+    var body: some View {
+        Color.clear
+            .onChange(of: library.artworkRevision) { _, _ in playerActions.player?.reloadArtwork() }
+    }
+}
+
 /// Banner shown on screens that need the Soulseek connection.
 struct ConnectionBanner: View {
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
 
     var body: some View {
         switch soulseek.connection {

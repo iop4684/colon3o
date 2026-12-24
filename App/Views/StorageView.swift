@@ -108,8 +108,8 @@ struct StorageReport: Sendable {
 
 /// Settings > Storage: how much space the music and the app's other files take.
 struct StorageView: View {
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(LibraryStore.self) private var library
+    @Environment(SoulseekModel.self) private var soulseek
     @AppStorage(StorageView.lastTotalKey) private var lastTotal: Double = 0
     @State private var report: StorageReport?
     @State private var working = false

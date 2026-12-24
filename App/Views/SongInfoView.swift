@@ -8,8 +8,8 @@ struct SongInfoView: View {
     /// The song as it was when opened; `track` follows edits made from here.
     let opened: Track
 
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var stats: StatsStore
+    @Environment(LibraryStore.self) private var library
+    @Environment(StatsStore.self) private var stats
     @EnvironmentObject private var playlists: PlaylistStore
     @Environment(\.dismiss) private var dismiss
     @State private var details: AudioDetails?

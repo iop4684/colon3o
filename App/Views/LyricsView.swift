@@ -8,7 +8,7 @@ struct LyricsView: View {
     let position: Double
     let onSeek: (Double) -> Void
 
-    @EnvironmentObject private var router: AppRouter
+    @Environment(AppRouter.self) private var router
     @ObservedObject private var preferences = LyricsPreferences.shared
     @State private var lyrics: Lyrics?
     @State private var isLoading = true

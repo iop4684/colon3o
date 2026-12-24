@@ -2,14 +2,14 @@ import SwiftUI
 
 @main
 struct Colon3App: App {
-    @StateObject private var library: LibraryStore
-    @StateObject private var soulseek: SoulseekModel
-    @StateObject private var player: Player
+    @State private var library: LibraryStore
+    @State private var soulseek: SoulseekModel
+    @State private var player: Player
     @StateObject private var favorites: FavoritesStore
     @StateObject private var lastfm: LastFM
     @StateObject private var completeness: AlbumCompletenessStore
-    @StateObject private var stats: StatsStore
-    @StateObject private var router = AppRouter()
+    @State private var stats: StatsStore
+    @State private var router = AppRouter()
     @StateObject private var wifi: WiFiTransferServer
     @StateObject private var updates = UpdateChecker()
     @StateObject private var spotify = SpotifyService()
@@ -63,13 +63,13 @@ struct Colon3App: App {
         _drive = StateObject(wrappedValue: drive)
         _backup = StateObject(wrappedValue: backup)
         _discord = StateObject(wrappedValue: DiscordPresence(player: player, library: library))
-        _library = StateObject(wrappedValue: library)
-        _soulseek = StateObject(wrappedValue: soulseek)
+        _library = State(initialValue: library)
+        _soulseek = State(initialValue: soulseek)
         _portSharing = StateObject(wrappedValue: PortSharing(soulseek: soulseek))
-        _player = StateObject(wrappedValue: player)
+        _player = State(initialValue: player)
         playerActions = PlayerActions(player)
         _lastfm = StateObject(wrappedValue: lastfm)
-        _stats = StateObject(wrappedValue: stats)
+        _stats = State(initialValue: stats)
         _wifi = StateObject(wrappedValue: wifi)
         _playlists = StateObject(wrappedValue: playlists)
         _importer = StateObject(wrappedValue: importer)
@@ -83,9 +83,9 @@ struct Colon3App: App {
         WindowGroup {
             ContentView()
                 .environment(\.playerActions, playerActions)
-                .environmentObject(soulseek)
-                .environmentObject(library)
-                .environmentObject(player)
+                .environment(soulseek)
+                .environment(library)
+                .environment(player)
                 .environmentObject(player.clock)
                 .environmentObject(player.nowPlaying)
                 .environmentObject(soulseek.downloadBadge)
@@ -93,8 +93,8 @@ struct Colon3App: App {
                 .environmentObject(playlists)
                 .environmentObject(lastfm)
                 .environmentObject(completeness)
-                .environmentObject(stats)
-                .environmentObject(router)
+                .environment(stats)
+                .environment(router)
                 .environmentObject(wifi)
                 .environmentObject(updates)
                 .environmentObject(spotify)

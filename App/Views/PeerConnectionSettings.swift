@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Settings › Soulseek: whether other users can connect to you, and the switches for it.
 struct PeerConnectionSettings: View {
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
     @EnvironmentObject private var sharing: PortSharing
     @AppStorage(PortSharing.shareOnlyOnWiFiKey) private var shareOnlyOnWiFi = false
     @State private var portText = ""

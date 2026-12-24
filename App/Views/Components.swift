@@ -7,18 +7,41 @@ struct ArtworkView: View {
     var size: CGFloat?
     var cornerRadius: CGFloat = 8
 
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
     @Environment(\.displayScale) private var displayScale
-    @State private var image: UIImage?
-    @State private var loadedKey: String?
+    /// The cover on screen, kept outside the view's state: one that's already in memory is shown
+    /// in the first frame, without a placeholder, a redraw or a fade for every row that scrolls in.
+    @State private var held = Held()
+    /// Bumped when a cover that had to be loaded arrives.
+    @State private var loads = 0
     /// The width it's laid out at, when no size was given (grid tiles, headers), so the cover is
     /// decoded at the size shown rather than a large default.
     @State private var measuredWidth: CGFloat = 0
 
     private var pixels: Int { Int((size ?? measuredWidth) * displayScale) }
-    private var taskID: String { "\(source?.key ?? "none")#\(library.artworkRevision)#\(ArtworkStore.bucket(for: pixels))" }
+    private var taskID: String {
+        "\(source?.key ?? "none")#\(library.artworkRevision)#\(pixels > 0 ? ArtworkStore.bucket(for: pixels) : 0)"
+    }
+
+    private final class Held {
+        var key: String?
+        var image: UIImage?
+    }
+
+    /// The cover to draw now, if there is one.
+    private var shown: UIImage? {
+        guard let source else { return nil }
+        let key = source.key
+        if held.key == key, let image = held.image { return image }
+        let cached = ArtworkStore.shared.cached(source, maxPixel: pixels)
+        held.key = key
+        held.image = cached
+        return cached
+    }
 
     var body: some View {
+        let _ = loads
+        let image = shown
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .frame(width: size, height: size)
@@ -41,19 +64,20 @@ struct ArtworkView: View {
                 if size == nil, abs(width - measuredWidth) > 1 { measuredWidth = width }
             }
             .task(id: taskID) {
-                guard let source else {
-                    image = nil
-                    return
-                }
                 // Not laid out yet: wait for its width rather than decoding at a guessed size.
-                guard pixels > 0 else { return }
-                if loadedKey != source.key { image = nil }
+                guard let source, pixels > 0 else { return }
+                let key = source.key
                 let loaded = await ArtworkStore.shared.image(for: source, maxPixel: pixels)
-                guard !Task.isCancelled else { return }
-                if loaded != nil || loadedKey != source.key {
-                    withAnimation(.easeOut(duration: 0.2)) { image = loaded }
+                // Nothing found: whatever was there stays.
+                guard !Task.isCancelled, let loaded, held.key != key || held.image !== loaded else { return }
+                let hadNone = held.key != key || held.image == nil
+                held.key = key
+                held.image = loaded
+                if hadNone {
+                    withAnimation(.easeOut(duration: 0.2)) { loads += 1 }
+                } else {
+                    loads += 1  // the same cover, sharper: no fade
                 }
-                loadedKey = source.key
             }
     }
 }
@@ -122,9 +146,12 @@ struct TrackRow: View {
 
     @EnvironmentObject private var nowPlaying: NowPlayingState
     @EnvironmentObject private var favorites: FavoritesStore
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
 
     var body: some View {
+        // The song as it is in the library now: tracks count as equal when their id is, so this row
+        // wouldn't otherwise be redrawn with an edited title.
+        let track = library.track(id: self.track.id) ?? self.track
         HStack(spacing: 12) {
             if let isSelected {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -213,7 +240,7 @@ struct TrackMenuItems: View {
 
     @Environment(\.playerActions) private var actions
     @EnvironmentObject private var favorites: FavoritesStore
-    @EnvironmentObject private var router: AppRouter
+    @Environment(AppRouter.self) private var router
 
     var body: some View {
         Button {
@@ -314,8 +341,8 @@ struct TrackMenuItems: View {
 struct ArtworkMenu: View {
     let target: ArtworkTarget
 
-    @EnvironmentObject private var router: AppRouter
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(AppRouter.self) private var router
+    @Environment(LibraryStore.self) private var library
 
     var body: some View {
         Menu {
@@ -357,8 +384,8 @@ struct DeleteConfirmation: ViewModifier {
     @Binding var pending: [Track]?
     var onDeleted: (([Track]) -> Void)?
 
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var player: Player
+    @Environment(LibraryStore.self) private var library
+    @Environment(Player.self) private var player
     @EnvironmentObject private var favorites: FavoritesStore
     @EnvironmentObject private var playlists: PlaylistStore
 

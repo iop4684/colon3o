@@ -12,7 +12,18 @@ import UIKit
 actor ArtworkStore {
     static let shared = ArtworkStore()
 
-    private let memory = NSCache<NSString, UIImage>()
+    /// Reachable without the actor (NSCache is thread-safe), so a view can show a cover that's
+    /// already decoded in its very first frame.
+    nonisolated(unsafe) private let memory = NSCache<NSString, UIImage>()
+    /// Covers are decoded a few at a time: a fast scroll asks for dozens, and doing them all at once
+    /// took every core away from the scrolling itself.
+    private nonisolated static let decodeQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "colon3o.covers"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 3
+        return queue
+    }()
     private var inFlight: [String: Task<URL?, Never>] = [:]
     /// Covers being decoded, by size, so several views asking for the same one at once share it.
     private var decoding: [String: Task<UIImage?, Never>] = [:]
@@ -39,7 +50,20 @@ actor ArtworkStore {
 
     /// The decoded size used for `maxPixel` (so nearby sizes share one cached image).
     nonisolated static func bucket(for maxPixel: Int) -> Int {
-        [160, 320, 640, 1200, 1600].first { $0 >= maxPixel } ?? 1600
+        buckets.first { $0 >= maxPixel } ?? 1600
+    }
+
+    nonisolated private static let buckets = [160, 320, 640, 1200, 1600]
+
+    /// The cover if it's in memory: at the size asked for, or else at any other (sharpest first),
+    /// to stand in until the right one is decoded. `maxPixel` 0 when the size isn't known yet.
+    nonisolated func cached(_ source: ArtworkSource, maxPixel: Int) -> UIImage? {
+        let key = source.key
+        if maxPixel > 0, let exact = memory.object(forKey: "\(key)@\(Self.bucket(for: maxPixel))" as NSString) { return exact }
+        for bucket in Self.buckets.reversed() {
+            if let other = memory.object(forKey: "\(key)@\(bucket)" as NSString) { return other }
+        }
+        return nil
     }
 
     /// `maxPixel` is the longest edge in pixels; images are decoded at (roughly) that size.
@@ -52,7 +76,14 @@ actor ArtworkStore {
 
         let task = Task<UIImage?, Never> {
             guard let file = await self.file(for: source) else { return nil }
-            return await Task.detached(priority: .userInitiated) { Self.downsample(file, maxPixel: bucket) }.value
+            return await withCheckedContinuation { continuation in
+                Self.decodeQueue.addOperation {
+                    // Ready to draw as it is: in the screen's own pixel format, so nothing is left
+                    // to convert on the main thread when it first appears.
+                    let image = Self.downsample(file, maxPixel: bucket)
+                    continuation.resume(returning: image?.preparingForDisplay() ?? image)
+                }
+            }
         }
         decoding[key] = task
         let image = await task.value

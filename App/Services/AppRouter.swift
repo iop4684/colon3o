@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -107,34 +108,35 @@ struct AlbumRequest: Identifiable {
 /// present things themselves). Also handles colon3:// links from the Dynamic Island,
 /// Shortcuts and Back Tap.
 @MainActor
-final class AppRouter: ObservableObject {
-    @Published var tab: AppTab {
+@Observable
+final class AppRouter {
+    var tab: AppTab {
         didSet { UserDefaults.standard.set(tab.rawValue, forKey: "selectedTab") }
     }
-    @Published var showPlayer = false
-    @Published var showWiFiTransfer = false
-    @Published var playlistRequest: PlaylistRequest?
-    @Published var showImporter = false
-    @Published private(set) var importKind: ImportKind = .music
-    @Published private(set) var photoTarget: ArtworkTarget?
-    @Published var showPhotoPicker = false
-    @Published var message: String?
+    var showPlayer = false
+    var showWiFiTransfer = false
+    var playlistRequest: PlaylistRequest?
+    var showImporter = false
+    private(set) var importKind: ImportKind = .music
+    private(set) var photoTarget: ArtworkTarget?
+    var showPhotoPicker = false
+    var message: String?
     /// Bumped when local lyrics change so the lyrics view reloads.
-    @Published private(set) var lyricsRevision = 0
-    @Published var pendingSearch: String?
+    private(set) var lyricsRevision = 0
+    var pendingSearch: String?
     /// The Spotify / Apple Music import sheet.
-    @Published var playlistImport: ImportSheetRoute?
+    var playlistImport: ImportSheetRoute?
     /// The restore sheet.
-    @Published var backupRestore: BackupRestoreRequest?
+    var backupRestore: BackupRestoreRequest?
     /// Song Info, from a song's long-press menu.
-    @Published var songInfo: Track?
+    var songInfo: Track?
     /// Edit Info, for a song or a whole album.
-    @Published var tagEditing: TagEditTarget?
+    var tagEditing: TagEditTarget?
     /// Retag into Album / Add to Album.
-    @Published var albumRequest: AlbumRequest?
-    @Published var lyricsSearch: LyricsSearchRequest?
-    @Published var translationSearch: TranslationSearchRequest?
-    @Published var coverSearch: CoverSearchRequest?
+    var albumRequest: AlbumRequest?
+    var lyricsSearch: LyricsSearchRequest?
+    var translationSearch: TranslationSearchRequest?
+    var coverSearch: CoverSearchRequest?
 
     init() {
         // The Home tab is hidden in this fork; a saved Home selection opens Library instead.
@@ -163,7 +165,7 @@ final class AppRouter: ObservableObject {
     /// Opens the Search tab with "artist title" searched. Placeholder artists would only narrow
     /// the search to nothing, so those albums search by title alone.
     /// The Library tab's navigation, so other screens (the player) can open an album or artist there.
-    @Published var libraryPath = NavigationPath()
+    var libraryPath = NavigationPath()
 
     /// Closes the player and opens this album or artist in the Library tab.
     func showInLibrary<Value: Hashable>(_ value: Value) {
@@ -192,7 +194,7 @@ final class AppRouter: ObservableObject {
     func lyricsChanged() { lyricsRevision += 1 }
     /// Bumped when the lyrics screen finishes loading (it may have saved a .lrc), so the player's
     /// menu looks at the song's lyrics file again.
-    @Published private(set) var lyricsLoads = 0
+    private(set) var lyricsLoads = 0
     func lyricsLoaded() { lyricsLoads += 1 }
 
     func importPlaylist(from source: ImportSource) { playlistImport = .pick(source) }

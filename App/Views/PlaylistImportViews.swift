@@ -515,7 +515,7 @@ struct AppleMusicImportPicker: View {
 
 struct ImportProgressView: View {
     @EnvironmentObject private var importer: PlaylistImporter
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

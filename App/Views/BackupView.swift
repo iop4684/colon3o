@@ -4,8 +4,8 @@ import SwiftUI
 struct BackupView: View {
     @EnvironmentObject private var drive: GoogleDrive
     @EnvironmentObject private var backup: BackupService
-    @EnvironmentObject private var router: AppRouter
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(AppRouter.self) private var router
+    @Environment(SoulseekModel.self) private var soulseek
     @State private var connectError: String?
     @State private var fileError: String?
     @State private var exportFile: ExportFile?

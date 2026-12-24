@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 import Network
 import SoulseekKit
 
@@ -103,43 +104,58 @@ final class SoulseekLog: ObservableObject {
 }
 
 @MainActor
-final class SoulseekModel: ObservableObject {
-    @Published private(set) var connection: ClientState = .disconnected
+@Observable
+final class SoulseekModel {
+    private(set) var connection: ClientState = .disconnected {
+        didSet { connectionChanges.send(connection) }
+    }
     /// Whether peers can connect to us (see PortSharing).
-    @Published private(set) var listenerStatus: ListenerStatus = .off
-    @Published private(set) var results: [FolderResult] = []
-    @Published private(set) var responseCount = 0
-    @Published private(set) var currentQuery = ""
-    @Published private(set) var downloads: [DownloadItem] = [] {
+    private(set) var listenerStatus: ListenerStatus = .off {
+        didSet { listenerChanges.send(listenerStatus) }
+    }
+    /// The connection and listener as they change, for what follows them outside the views.
+    @ObservationIgnored let connectionChanges = CurrentValueSubject<ClientState, Never>(.disconnected)
+    @ObservationIgnored let listenerChanges = CurrentValueSubject<ListenerStatus, Never>(.off)
+    /// Sent whenever downloads, uploads or a playlist import change (see TransferMonitor).
+    @ObservationIgnored let transfersChanged = PassthroughSubject<Void, Never>()
+    private(set) var results: [FolderResult] = []
+    private(set) var responseCount = 0
+    private(set) var currentQuery = ""
+    private(set) var downloads: [DownloadItem] = [] {
         didSet {
             let count = activeDownloadCount
             if downloadBadge.count != count { downloadBadge.count = count }
+            transfersChanged.send()
         }
     }
     /// The Downloads tab's badge, apart from `downloads` (which changes with every progress
     /// update), so the root view doesn't redraw the whole app while files download.
     let downloadBadge = DownloadBadge()
-    @Published private(set) var uploads: [UploadItem] = []
-    @Published private(set) var trackCandidates: [TrackCandidate] = []
-    @Published private(set) var isFindingTrack = false
+    private(set) var uploads: [UploadItem] = [] {
+        didSet { transfersChanged.send() }
+    }
+    private(set) var trackCandidates: [TrackCandidate] = []
+    private(set) var isFindingTrack = false
     let log = SoulseekLog()
-    @Published var username: String = UserDefaults.standard.string(forKey: "username") ?? ""
-    @Published var audioOnly = true {
+    var username: String = UserDefaults.standard.string(forKey: "username") ?? ""
+    var audioOnly = true {
         didSet { rebuildResults() }
     }
-    @Published var filters = ResultFilters.load() {
+    var filters = ResultFilters.load() {
         didSet {
             filters.save()
             rebuildResults()
         }
     }
     /// Folders found but hidden by the filters.
-    @Published private(set) var hiddenCount = 0
+    private(set) var hiddenCount = 0
     /// The rest of a result's folder (what the search didn't match), by result id, once asked for.
-    @Published private(set) var folderListings: [String: FolderListing] = [:]
+    private(set) var folderListings: [String: FolderListing] = [:]
     /// Set by the playlist importer while it works, so the app stays awake in the background
     /// between downloads too (see TransferMonitor).
-    @Published var isImportingPlaylist = false
+    var isImportingPlaylist = false {
+        didSet { transfersChanged.send() }
+    }
     /// Every download update, after `downloads` has been updated (the playlist importer follows
     /// its own downloads with this).
     let downloadEvents = PassthroughSubject<DownloadUpdate, Never>()
@@ -147,29 +163,35 @@ final class SoulseekModel: ObservableObject {
     let client: SoulseekClient
     let library: LibraryStore
     /// Set by the app; receives full folder listings for the missing-songs view.
-    weak var completeness: AlbumCompletenessStore?
-    weak var stats: StatsStore?
+    @ObservationIgnored weak var completeness: AlbumCompletenessStore?
+    @ObservationIgnored weak var stats: StatsStore?
 
-    private var searchToken: UInt32?
+    @ObservationIgnored private var searchToken: UInt32?
     /// Searches made for someone else (the playlist importer), kept off the Search tab.
-    private var sideSearches: [UInt32: (SearchResponse) -> Void] = [:]
-    private var trackSearchToken: UInt32?
-    private var trackSearchTitle = ""
-    private var responses: [SearchResponse] = []
-    private var pendingResponses: [SearchResponse] = []
-    private var flushScheduled = false
-    private var started = false
-    private var coverRequested = Set<String>()
+    @ObservationIgnored private var sideSearches: [UInt32: (SearchResponse) -> Void] = [:]
+    @ObservationIgnored private var trackSearchToken: UInt32?
+    @ObservationIgnored private var trackSearchTitle = ""
+    @ObservationIgnored private var responses: [SearchResponse] = []
+    @ObservationIgnored private var pendingResponses: [SearchResponse] = []
+    @ObservationIgnored private var flushScheduled = false
+    /// The results are being put together in the background, and whether to do it again afterwards
+    /// because more answers came in or a filter changed meanwhile.
+    @ObservationIgnored private var rebuilding = false
+    @ObservationIgnored private var rebuildAgain = false
+    /// Counts searches, so results put together for an earlier one are dropped.
+    @ObservationIgnored private var searchNumber = 0
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var coverRequested = Set<String>()
     /// Album tags for missing songs being downloaded into an album ("username\npath" → tag → value),
     /// written into each file when it finishes so it joins that album, even when the peer tagged
     /// it differently or the album was renamed with Edit Info.
-    private var albumTagsForDownloads = UserDefaults.standard.dictionary(forKey: "missing.albumTags") as? [String: [String: String]] ?? [:]
+    @ObservationIgnored private var albumTagsForDownloads = UserDefaults.standard.dictionary(forKey: "missing.albumTags") as? [String: [String: String]] ?? [:]
     /// Byte counts of running transfers, held back and applied together twice a second.
     /// Every file reports about three times a second, and each change to `downloads` redraws
     /// every screen that watches this model, so a dozen files at once made the app stutter.
-    private var pendingDownloadProgress: [DownloadID: DownloadUpdate] = [:]
-    private var pendingUploadProgress: [DownloadID: UploadUpdate] = [:]
-    private var progressFlushScheduled = false
+    @ObservationIgnored private var pendingDownloadProgress: [DownloadID: DownloadUpdate] = [:]
+    @ObservationIgnored private var pendingUploadProgress: [DownloadID: UploadUpdate] = [:]
+    @ObservationIgnored private var progressFlushScheduled = false
 
     init(library: LibraryStore) {
         self.library = library
@@ -188,8 +210,8 @@ final class SoulseekModel: ObservableObject {
     }
 
     private let pathMonitor = NWPathMonitor()
-    private var retry: Task<Void, Never>?
-    private var retryDelay: Double = 3
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var retryDelay: Double = 3
 
     private func networkReturned() {
         guard started, connection != .loggedIn, connection != .connecting else { return }
@@ -259,6 +281,7 @@ final class SoulseekModel: ObservableObject {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, isLoggedIn else { return }
         currentQuery = trimmed
+        searchNumber += 1
         responses.removeAll()
         pendingResponses.removeAll()
         results.removeAll()
@@ -362,7 +385,36 @@ final class SoulseekModel: ObservableObject {
         rebuildResults()
     }
 
+    /// Groups, filters and sorts everything found so far, away from the main thread: answers keep
+    /// coming for half a minute and can hold tens of thousands of files, which froze scrolling
+    /// twice a second when it was done there.
     private func rebuildResults() {
+        guard !rebuilding else {
+            rebuildAgain = true
+            return
+        }
+        rebuilding = true
+        let responses = self.responses, audioOnly = self.audioOnly, filters = self.filters
+        let query = currentQuery, number = searchNumber
+        Task { [weak self] in
+            let built = await Task.detached(priority: .userInitiated) {
+                Self.folders(from: responses, audioOnly: audioOnly, filters: filters, query: query)
+            }.value
+            guard let self else { return }
+            self.rebuilding = false
+            if number == self.searchNumber {
+                self.hiddenCount = built.hidden
+                self.results = built.results
+            }
+            if self.rebuildAgain {
+                self.rebuildAgain = false
+                self.rebuildResults()
+            }
+        }
+    }
+
+    nonisolated private static func folders(from responses: [SearchResponse], audioOnly: Bool, filters: ResultFilters,
+                                            query: String) -> (results: [FolderResult], hidden: Int) {
         var folders: [String: FolderResult] = [:]
         var images: [String: [SharedFile]] = [:]
         for response in responses {
@@ -389,8 +441,7 @@ final class SoulseekModel: ObservableObject {
             return sorted
         }
         let kept = all.filter { filters.accepts($0) }
-        hiddenCount = all.count - kept.count
-        results = filters.ordered(kept, query: currentQuery)
+        return (filters.ordered(kept, query: query), all.count - kept.count)
     }
 
     // MARK: Downloads

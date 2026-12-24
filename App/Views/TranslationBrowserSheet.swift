@@ -64,7 +64,7 @@ enum LyricsTranslate {
 struct TranslationBrowserSheet: View {
     let request: TranslationSearchRequest
 
-    @EnvironmentObject private var router: AppRouter
+    @Environment(AppRouter.self) private var router
     @Environment(\.dismiss) private var dismiss
     @StateObject private var browser = Browser()
     @State private var working = false

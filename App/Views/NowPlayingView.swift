@@ -9,10 +9,10 @@ struct NowPlayingView: View {
         case artwork, lyrics, queue
     }
 
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
     @EnvironmentObject private var favorites: FavoritesStore
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var router: AppRouter
+    @Environment(LibraryStore.self) private var library
+    @Environment(AppRouter.self) private var router
     /// For the Add to Playlist button's check (the song is in a playlist already).
     @EnvironmentObject private var playlists: PlaylistStore
     @State private var mode: Mode = .artwork
@@ -222,7 +222,7 @@ struct NowPlayingView: View {
         HStack(spacing: 14) {
             if compact {
                 ZStack {
-                    if let image = player.artwork {
+                    if let image = player.artworkSmall ?? player.artwork {
                         Image(uiImage: image).resizable().scaledToFill()
                     } else {
                         ArtworkPlaceholder()
@@ -380,7 +380,7 @@ struct NowPlayingView: View {
 struct ClockedLyrics: View {
     let track: Track
     let albumTitle: String?
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
     @EnvironmentObject private var clock: PlaybackClock
 
     var body: some View {
@@ -396,6 +396,16 @@ struct PlayerBackground: View {
     /// every frame anything above it moves (the lyrics, all the time), which made the whole
     /// player stutter; a pre-blurred picture costs nothing to draw.
     @State private var blurred: UIImage?
+    /// The last cover's blurred picture, so opening the player again has it from the first frame
+    /// instead of fading it in while the player zooms open.
+    @MainActor private static var last: (source: UIImage, blurred: UIImage)?
+
+    init(image: UIImage?) {
+        self.image = image
+        if let image, let last = Self.last, last.source === image {
+            _blurred = State(initialValue: last.blurred)
+        }
+    }
 
     /// The height of the status bar / Dynamic Island area. Pulled down, the sheet's top edge should
     /// be just where the finger has taken it, so the picture reaches up into that area as well
@@ -429,7 +439,14 @@ struct PlayerBackground: View {
         .animation(.easeInOut(duration: 0.6), value: blurred)
         .task(id: image.map(ObjectIdentifier.init)) {
             let source = image
-            blurred = await Task.detached(priority: .userInitiated) { Self.blur(source) }.value
+            if let source, let last = Self.last, last.source === source {
+                if blurred !== last.blurred { blurred = last.blurred }
+                return
+            }
+            let made = await Task.detached(priority: .userInitiated) { Self.blur(source) }.value
+            guard !Task.isCancelled else { return }
+            blurred = made
+            if let source, let made { Self.last = (source, made) }
         }
     }
 
@@ -454,7 +471,7 @@ struct PlayerBackground: View {
 
 /// Thin progress bar that grows while dragging, with elapsed / remaining times and format badges.
 struct ScrubBar: View {
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
     @EnvironmentObject private var clock: PlaybackClock
     @State private var dragValue: Double?
 
@@ -612,8 +629,8 @@ struct AirPlayButton: UIViewRepresentable {
 }
 
 struct QueueView: View {
-    @EnvironmentObject private var player: Player
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(Player.self) private var player
+    @Environment(LibraryStore.self) private var library
     /// The suggestion whose Download button was tapped, waiting for confirmation.
     @State private var confirming: AutoplayItem?
     /// Closes the player when the "Up Next" row is pulled down.
@@ -813,7 +830,7 @@ struct QueueView: View {
 /// Draggable speed bar, 0.5× to 2×. Snaps to 0.5, 0.75, 1, 1.5 and 2 when you pass near them,
 /// stops anywhere in between in 0.05 steps, and the preset labels underneath are tappable.
 struct SpeedControl: View {
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
 
     private let lower = Player.rateRange.lowerBound
     private let upper = Player.rateRange.upperBound

@@ -2,12 +2,12 @@ import SoulseekKit
 import SwiftUI
 
 struct DownloadsView: View {
-    @EnvironmentObject private var soulseek: SoulseekModel
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var player: Player
+    @Environment(SoulseekModel.self) private var soulseek
+    @Environment(LibraryStore.self) private var library
+    @Environment(Player.self) private var player
     @EnvironmentObject private var favorites: FavoritesStore
     @EnvironmentObject private var playlists: PlaylistStore
-    @EnvironmentObject private var router: AppRouter
+    @Environment(AppRouter.self) private var router
     @State private var collapsed = Set<String>()
     @State private var editMode: EditMode = .inactive
     @State private var selection = Set<DownloadID>()
@@ -342,7 +342,7 @@ struct UploadRow: View {
 
 struct DownloadRow: View {
     let item: DownloadItem
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
 
     /// Finished files show their real cover; others a best guess from the folder name.
     private var artwork: ArtworkSource {
@@ -352,7 +352,7 @@ struct DownloadRow: View {
         return .remote(CoverLookup.query(forFolderPath: item.folderPath))
     }
 
-    @EnvironmentObject private var router: AppRouter
+    @Environment(AppRouter.self) private var router
 
     /// A finished song's album (or the song itself when it has none), for tapping the row.
     private var finishedAlbum: Album? {

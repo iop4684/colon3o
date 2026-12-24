@@ -5,8 +5,8 @@ import SwiftUI
 struct LyricsSearchSheet: View {
     let track: Track
 
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var router: AppRouter
+    @Environment(LibraryStore.self) private var library
+    @Environment(AppRouter.self) private var router
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var results: [LyricsService.SearchResult] = []
@@ -199,7 +199,7 @@ private struct LyricsPreview: View {
 struct CoverSearchSheet: View {
     let target: ArtworkTarget
 
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var artist = ""
     @State private var title = ""

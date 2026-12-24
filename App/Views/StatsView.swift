@@ -2,8 +2,8 @@ import Charts
 import SwiftUI
 
 struct StatsView: View {
-    @EnvironmentObject private var stats: StatsStore
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(StatsStore.self) private var stats
+    @Environment(LibraryStore.self) private var library
     @EnvironmentObject private var playlists: PlaylistStore
     @State private var range = 14
     @State private var confirmReset = false
@@ -190,7 +190,7 @@ struct StatsView: View {
 
 /// Compact numbers for the Settings row.
 struct StatsPreview: View {
-    @EnvironmentObject private var stats: StatsStore
+    @Environment(StatsStore.self) private var stats
 
     var body: some View {
         let _ = stats.revision
@@ -217,8 +217,8 @@ struct SongStatsView: View {
         var id: String { rawValue }
     }
 
-    @EnvironmentObject private var stats: StatsStore
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(StatsStore.self) private var stats
+    @Environment(LibraryStore.self) private var library
     @EnvironmentObject private var playlists: PlaylistStore
     @AppStorage("songStats.order") private var order: Order = .plays
     @State private var query = ""

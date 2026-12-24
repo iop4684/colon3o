@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import MediaPlayer
+import Observation
 import SwiftUI
 import UIKit
 
@@ -35,10 +36,19 @@ final class NowPlayingState: ObservableObject {
 }
 
 @MainActor
-final class Player: ObservableObject {
-    @Published private(set) var queue: [Track] = [] { didSet { syncNowPlaying() } }
-    @Published private(set) var index = 0 { didSet { syncNowPlaying() } }
-    @Published private(set) var isPlaying = false { didSet { syncNowPlaying() } }
+@Observable
+final class Player {
+    private(set) var queue: [Track] = [] { didSet { syncNowPlaying() } }
+    private(set) var index = 0 { didSet { syncNowPlaying() } }
+    private(set) var isPlaying = false {
+        didSet {
+            syncNowPlaying()
+            if isPlaying != oldValue { playingChanged.send() }
+        }
+    }
+    /// Bumped when the queue's songs get edited tags (songs with the same id count as equal, so the
+    /// queue itself doesn't look changed then).
+    private var tagsRevision = 0
     let nowPlaying = NowPlayingState()
 
     private func syncNowPlaying() {
@@ -46,22 +56,25 @@ final class Player: ObservableObject {
     }
     let clock: PlaybackClock
     var position: Double { clock.position }
-    @Published private(set) var duration: Double = 0
-    @Published private(set) var artwork: UIImage?
-    @Published private(set) var isSpatialPlayback = false
-    @Published private(set) var shuffle = false
-    @Published var repeatMode: RepeatMode = .off {
+    private(set) var duration: Double = 0
+    private(set) var artwork: UIImage?
+    /// The same cover at thumbnail size, for the mini player and the player's small header: scaling the
+    /// full one down again on every frame made tab changes and scrolling behind the pill heavier.
+    private(set) var artworkSmall: UIImage?
+    private(set) var isSpatialPlayback = false
+    private(set) var shuffle = false
+    var repeatMode: RepeatMode = .off {
         didSet { if repeatMode != oldValue { refreshAutoplay() } }
     }
     /// Keep playing similar songs from the library when the queue runs out. Saved in Settings.
-    @Published var autoplay: Bool {
+    var autoplay: Bool {
         didSet {
             UserDefaults.standard.set(autoplay, forKey: AppSettings.autoplayKey)
             if autoplay != oldValue { refreshAutoplay() }
         }
     }
     /// Only pick songs already in the library (no Soulseek downloads). Saved in Settings.
-    @Published var autoplayLibraryOnly: Bool {
+    var autoplayLibraryOnly: Bool {
         didSet {
             UserDefaults.standard.set(autoplayLibraryOnly, forKey: AppSettings.autoplayLibraryOnlyKey)
             if autoplayLibraryOnly != oldValue {
@@ -71,7 +84,7 @@ final class Player: ObservableObject {
         }
     }
     /// Download suggestions you don't have without asking. Off: each waits for a tap. Saved in Settings.
-    @Published var autoplayAutoDownload: Bool {
+    var autoplayAutoDownload: Bool {
         didSet {
             UserDefaults.standard.set(autoplayAutoDownload, forKey: AppSettings.autoplayAutoDownloadKey)
             if autoplayAutoDownload, !oldValue {
@@ -85,12 +98,12 @@ final class Player: ObservableObject {
     }
     /// What autoplay will play after the queue, shown under Up Next. Not part of `queue` until
     /// each song's turn comes, so editing the queue never mixes the two up.
-    @Published private(set) var autoplayUpcoming: [AutoplayItem] = []
-    @Published private(set) var isFindingAutoplay = false
+    private(set) var autoplayUpcoming: [AutoplayItem] = []
+    private(set) var isFindingAutoplay = false
     /// Why autoplay isn't finding songs outside the library right now (shown under Up Next).
-    @Published private(set) var autoplayNote: String?
+    private(set) var autoplayNote: String?
     /// Bit-perfect mode for USB DACs (see EngineBackend). Saved in Settings.
-    @Published var bitPerfect: Bool {
+    var bitPerfect: Bool {
         didSet {
             UserDefaults.standard.set(bitPerfect, forKey: AppSettings.bitPerfectKey)
             engine.bitPerfect = bitPerfect
@@ -98,9 +111,9 @@ final class Player: ObservableObject {
             refreshOutputInfo()
         }
     }
-    @Published private(set) var output = OutputInfo()
+    private(set) var output = OutputInfo()
     /// Playback speed (0.5–2×), kept across launches.
-    @Published var playbackRate: Float {
+    var playbackRate: Float {
         didSet {
             // Assigning inside didSet doesn't re-trigger it, so clamp and carry on.
             let clamped = min(max(playbackRate, Self.rateRange.lowerBound), Self.rateRange.upperBound)
@@ -115,63 +128,71 @@ final class Player: ObservableObject {
     nonisolated static let rateRange: ClosedRange<Float> = 0.5...2
     nonisolated static let ratePresets: [Float] = [0.5, 0.75, 1, 1.5, 2]
     /// Fires whenever what's playing, play/pause or the position jumps (widgets, observers).
-    let stateChanged = PassthroughSubject<Void, Never>()
+    @ObservationIgnored let stateChanged = PassthroughSubject<Void, Never>()
+    /// Fires when playback starts or stops.
+    @ObservationIgnored let playingChanged = PassthroughSubject<Void, Never>()
 
-    var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
-    var upNext: ArraySlice<Track> { queue.indices.contains(index) ? queue[(index + 1)...] : [] }
+    var current: Track? {
+        _ = tagsRevision
+        return queue.indices.contains(index) ? queue[index] : nil
+    }
+    var upNext: ArraySlice<Track> {
+        _ = tagsRevision
+        return queue.indices.contains(index) ? queue[(index + 1)...] : []
+    }
 
     let equalizer: Equalizer
-    weak var library: LibraryStore? {
+    @ObservationIgnored weak var library: LibraryStore? {
         didSet { recommender.library = library }
     }
-    weak var scrobbler: Scrobbler?
-    weak var stats: StatsStore? {
+    @ObservationIgnored weak var scrobbler: Scrobbler?
+    @ObservationIgnored weak var stats: StatsStore? {
         didSet { recommender.stats = stats }
     }
     /// Downloads autoplay discoveries from Soulseek. Without it autoplay stays in the library.
-    var fetcher: SongFetcher?
+    @ObservationIgnored var fetcher: SongFetcher?
     /// Called with each song autoplay downloaded (the app adds it to a playlist).
-    var onAutoplayDownload: ((Track) -> Void)?
+    @ObservationIgnored var onAutoplayDownload: ((Track) -> Void)?
 
     private let engine: EngineBackend
     private let avPlayer: AVPlayerBackend
-    private var backend: PlaybackBackend?
-    private var unshuffledQueue: [Track] = []
-    private var timer: Timer?
-    private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var backend: PlaybackBackend?
+    @ObservationIgnored private var unshuffledQueue: [Track] = []
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// Set when another app interrupts us mid-song, so only those songs resume afterwards.
-    private var resumeAfterInterruption = false
+    @ObservationIgnored private var resumeAfterInterruption = false
 
     private let recommender = AutoplayRecommender()
     /// The song autoplay's current list follows on from (the end of the queue when it was made).
-    private var autoplaySeedID: String?
-    private var autoplayTask: Task<Void, Never>?
+    @ObservationIgnored private var autoplaySeedID: String?
+    @ObservationIgnored private var autoplayTask: Task<Void, Never>?
     /// The queue ended before autoplay had anything ready; start as soon as it does.
-    private var advanceWhenAutoplayReady = false
+    @ObservationIgnored private var advanceWhenAutoplayReady = false
     /// Recently played ids, oldest first, kept across launches so autoplay doesn't repeat them.
-    private var recentlyPlayed: [String]
+    @ObservationIgnored private var recentlyPlayed: [String]
     private static let recentLimit = 200
     /// Discoveries being fetched, by item id.
-    private var discoveryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var discoveryTasks: [String: Task<Void, Never>] = [:]
     /// Songs Soulseek didn't have this session; not suggested again.
-    private var failedDiscoveries = Set<String>()
+    @ObservationIgnored private var failedDiscoveries = Set<String>()
     /// Discoveries fetched at once, in list order. Keeps downloads close to what plays next.
     private static let discoveriesAhead = 2
     /// Whether the current list was made while discoveries were possible. A list made before
     /// Soulseek connected (or before a Last.fm key was added) is rebuilt once they are.
-    private var autoplayListAllowsDiscovery = false
+    @ObservationIgnored private var autoplayListAllowsDiscovery = false
 
     // Scrobbling: count real listening time, not position, so seeking doesn't cheat.
-    private var listened: Double = 0
-    private var startedAt = Date()
-    private var scrobbled = false
-    private var countedPlay = false
+    @ObservationIgnored private var listened: Double = 0
+    @ObservationIgnored private var startedAt = Date()
+    @ObservationIgnored private var scrobbled = false
+    @ObservationIgnored private var countedPlay = false
     /// The song whose listening is being counted (`current` has already moved on when a new one loads).
-    private var loadedTrack: Track?
+    @ObservationIgnored private var loadedTrack: Track?
     /// Its full listen or skip has been recorded (it played to the end).
-    private var listenClosed = false
+    @ObservationIgnored private var listenClosed = false
     /// The playlist being played from (a playlist's id, "favorites" or "mostPlayed"), for its stats.
-    private(set) var playlistKey: String?
+    @ObservationIgnored private(set) var playlistKey: String?
 
     init(equalizer: Equalizer) {
         self.equalizer = equalizer
@@ -556,6 +577,7 @@ final class Player: ObservableObject {
         func fresh(_ track: Track) -> Track { library.track(id: track.id) ?? track }
         queue = queue.map(fresh)
         unshuffledQueue = unshuffledQueue.map(fresh)
+        tagsRevision += 1
         updateNowPlaying()
     }
 
@@ -659,6 +681,7 @@ final class Player: ObservableObject {
         clock.position = 0
         duration = 0
         artwork = nil
+        artworkSmall = nil
         timer?.invalidate()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         if wasPlaying { releaseAudioSession() }
@@ -729,9 +752,13 @@ final class Player: ObservableObject {
     func reloadArtwork() {
         guard let id = current?.id, let source = artworkSource else { return }
         Task {
-            let image = await ArtworkStore.shared.image(for: source, maxPixel: 1600)
+            // The player shows it at most about 1150 pixels wide.
+            async let full = ArtworkStore.shared.image(for: source, maxPixel: 1200)
+            async let small = ArtworkStore.shared.image(for: source, maxPixel: 320)
+            let (image, thumbnail) = await (full, small)
             guard self.current?.id == id, image !== self.artwork else { return }
             self.artwork = image
+            self.artworkSmall = thumbnail
             self.updateNowPlaying()
         }
     }
@@ -761,7 +788,7 @@ final class Player: ObservableObject {
 
     /// Songs in a row that couldn't be played, so a queue of missing or broken files stops
     /// instead of skipping round and round.
-    private var failedInARow = 0
+    @ObservationIgnored private var failedInARow = 0
 
     /// The current song can't be played: move on to the next one.
     private func couldNotPlay() {

@@ -4,12 +4,12 @@ import SwiftUI
 struct AlbumDetailView: View {
     let album: Album
 
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var player: Player
+    @Environment(LibraryStore.self) private var library
+    @Environment(Player.self) private var player
     @EnvironmentObject private var favorites: FavoritesStore
     @EnvironmentObject private var completeness: AlbumCompletenessStore
-    @EnvironmentObject private var soulseek: SoulseekModel
-    @EnvironmentObject private var router: AppRouter
+    @Environment(SoulseekModel.self) private var soulseek
+    @Environment(AppRouter.self) private var router
     @Environment(\.dismiss) private var dismiss
     @AppStorage(AppSettings.showMissingKey) private var showMissingSetting = true
     @State private var pendingDelete: [Track]?
@@ -314,7 +314,7 @@ struct AlbumDetailView: View {
 struct MergeAlbumsSheet: View {
     let album: Album
 
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var picked = Set<String>()
@@ -413,8 +413,8 @@ struct MergeAlbumsSheet: View {
 struct ArtistDetailView: View {
     let artist: ArtistEntry
 
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var player: Player
+    @Environment(LibraryStore.self) private var library
+    @Environment(Player.self) private var player
     @State private var pendingDelete: [Track]?
 
     private var current: ArtistEntry { library.artist(named: artist.name) ?? artist }
@@ -495,7 +495,7 @@ struct MissingTrackRow: View {
     var displayTitle: String?
     let onFind: () -> Void
 
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
 
     var body: some View {
         HStack(spacing: 12) {
@@ -549,7 +549,7 @@ struct FindTrackSheet: View {
     let track: MissingTrack
     let album: Album
 
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

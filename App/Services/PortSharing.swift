@@ -49,10 +49,10 @@ final class PortSharing: ObservableObject {
         // Published values arrive on the main thread (SoulseekModel is main-actor); the check itself
         // runs a moment later, after the new value is in place. Checks once each time we log in or
         // the listening port comes up.
-        soulseek.$connection.removeDuplicates()
+        soulseek.connectionChanges.removeDuplicates()
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.checkPort() } }
             .store(in: &cancellables)
-        soulseek.$listenerStatus
+        soulseek.listenerChanges
             .map { status -> Bool in
                 if case .listening = status { return true }
                 return false

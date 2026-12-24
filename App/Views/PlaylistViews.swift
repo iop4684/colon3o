@@ -54,11 +54,10 @@ enum PlaylistRoute: Hashable {
 /// The Playlists scope of the library: smart lists first, then the user's own.
 struct PlaylistsListContent: View {
     @EnvironmentObject private var playlists: PlaylistStore
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
     @EnvironmentObject private var favorites: FavoritesStore
-    @EnvironmentObject private var stats: StatsStore
-    @EnvironmentObject private var router: AppRouter
-    @EnvironmentObject private var player: Player
+    @Environment(AppRouter.self) private var router
+    @Environment(Player.self) private var player
     @EnvironmentObject private var importer: PlaylistImporter
     let query: String
 
@@ -66,8 +65,6 @@ struct PlaylistsListContent: View {
     @State private var newName = ""
     @State private var reordering = false
     @AppStorage(PlaylistRoute.fewPlaylistsKey) private var maxPlaylists = 0
-
-    private var favoriteTracks: [Track] { library.tracks.filter { favorites.isFavorite($0) } }
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
@@ -105,19 +102,18 @@ struct PlaylistsListContent: View {
             }
 
             if query.isEmpty {
-                row(route: .favorites, name: "Favorite Songs", tracks: favoriteTracks, symbol: "star.fill")
-                row(route: .mostPlayed, name: "Most Played", tracks: stats.mostPlayed(limit: 4, in: library),
-                    symbol: "chart.bar.fill", subtitle: "Top 50 by plays")
-                row(route: .recentlyPlayed, name: "Recently Played", tracks: stats.recentSongs(limit: 4, in: library),
-                    symbol: "clock.fill", subtitle: "Last 100 songs, newest first")
-                let few = PlaylistRoute.fewPlaylistsTracks(library: library, playlists: playlists, max: maxPlaylists)
-                row(route: .fewPlaylists, name: PlaylistRoute.fewPlaylistsName(maxPlaylists), tracks: few,
-                    symbol: "tray.fill", subtitle: "\(few.count) song\(few.count == 1 ? "" : "s")")
+                row(route: .favorites, name: "Favorite Songs", symbol: "star.fill",
+                    subtitle: Self.songs(library.tracks.reduce(0) { $0 + (favorites.isFavorite($1) ? 1 : 0) }))
+                row(route: .mostPlayed, name: "Most Played", symbol: "chart.bar.fill", subtitle: "Top 50 by plays")
+                row(route: .recentlyPlayed, name: "Recently Played", symbol: "clock.fill", subtitle: "Last 100 songs, newest first")
+                let counts = playlists.membershipCounts()
+                row(route: .fewPlaylists, name: PlaylistRoute.fewPlaylistsName(maxPlaylists), symbol: "tray.fill",
+                    subtitle: Self.songs(library.tracks.reduce(0) { $0 + ((counts[$1.id] ?? 0) <= maxPlaylists ? 1 : 0) }))
             }
 
             ForEach(playlists.playlists.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { playlist in
                 let tracks = playlists.tracks(of: playlist, in: library)
-                row(route: .user(playlist.id), name: playlist.name, tracks: tracks, symbol: nil)
+                row(route: .user(playlist.id), name: playlist.name, tracks: tracks)
                     .liftedRowBackground()
                     .contextMenu {
                         ArtworkMenu(target: .playlist(playlist))
@@ -189,13 +185,17 @@ struct PlaylistsListContent: View {
         .overlay(alignment: .bottom) { Divider().padding(.leading, 98) }
     }
 
-    private func row(route: PlaylistRoute, name: String, tracks: [Track], symbol: String?, subtitle: String? = nil) -> some View {
+    private static func songs(_ count: Int) -> String { "\(count) song\(count == 1 ? "" : "s")" }
+
+    /// `tracks` make up the cover; the smart lists have a symbol instead and don't need them.
+    private func row(route: PlaylistRoute, name: String, tracks: [Track] = [], symbol: String? = nil,
+                     subtitle: String? = nil) -> some View {
         NavigationLink(value: route) {
             HStack(spacing: 14) {
                 PlaylistArtwork(tracks: tracks, symbol: symbol, playlistID: route.playlistID, size: 64)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).lineLimit(1)
-                    Text(subtitle ?? "\(tracks.count) song\(tracks.count == 1 ? "" : "s")")
+                    Text(subtitle ?? Self.songs(tracks.count))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -222,7 +222,7 @@ struct PlaylistArtwork: View {
     var playlistID: UUID?
     let size: CGFloat
 
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
 
     private var sources: [ArtworkSource] {
         var seen = Set<String>()
@@ -236,7 +236,7 @@ struct PlaylistArtwork: View {
     }
 
     var body: some View {
-        let covers = sources
+        let covers = symbol == nil ? sources : []
         let _ = library.artworkRevision  // redraw when a picture is chosen or removed
         Group {
             if let playlistID, ArtworkStore.hasOverride(for: .playlist(playlistID)) {
@@ -280,10 +280,10 @@ struct PlaylistDetailView: View {
     let route: PlaylistRoute
 
     @EnvironmentObject private var playlists: PlaylistStore
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
     @EnvironmentObject private var favorites: FavoritesStore
-    @EnvironmentObject private var stats: StatsStore
-    @EnvironmentObject private var player: Player
+    @Environment(StatsStore.self) private var stats
+    @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
 
     @State private var renaming = false
@@ -518,7 +518,7 @@ struct AddToPlaylistSheet: View {
     let request: PlaylistRequest
 
     @EnvironmentObject private var playlists: PlaylistStore
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var naming = false
     @State private var newName = ""
@@ -624,7 +624,7 @@ struct SongPickerSheet: View {
     }
 
     @EnvironmentObject private var playlists: PlaylistStore
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var chosen: [String] = []
@@ -902,7 +902,7 @@ private struct PickerSongRow: View {
 /// Drag the playlists into your own order; the Playlists list (and Add to Playlist) follow it.
 struct ReorderPlaylistsSheet: View {
     @EnvironmentObject private var playlists: PlaylistStore
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

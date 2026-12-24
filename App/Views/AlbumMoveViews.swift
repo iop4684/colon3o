@@ -17,8 +17,8 @@ enum AlbumMove {
 struct AlbumRequestSheet: View {
     let request: AlbumRequest
 
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var player: Player
+    @Environment(LibraryStore.self) private var library
+    @Environment(Player.self) private var player
     @EnvironmentObject private var completeness: AlbumCompletenessStore
     @EnvironmentObject private var favorites: FavoritesStore
 

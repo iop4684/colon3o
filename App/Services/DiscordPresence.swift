@@ -96,7 +96,7 @@ final class DiscordPresence: ObservableObject {
         coverURLs = defaults.dictionary(forKey: "discord.covers") as? [String: String] ?? [:]
 
         // Anything about the song or playing state changing: update (debounced).
-        player.objectWillChange
+        player.stateChanged
             .debounce(for: .milliseconds(400), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }

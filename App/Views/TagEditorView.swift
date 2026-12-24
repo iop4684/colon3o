@@ -32,8 +32,8 @@ enum TagEditTarget: Identifiable {
 struct TagEditorView: View {
     let target: TagEditTarget
 
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var player: Player
+    @Environment(LibraryStore.self) private var library
+    @Environment(Player.self) private var player
     @EnvironmentObject private var completeness: AlbumCompletenessStore
     @Environment(\.dismiss) private var dismiss
 

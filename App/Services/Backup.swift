@@ -258,8 +258,7 @@ final class BackupService: ObservableObject {
         uploadedSongs = Self.loadManifest().files.values.filter(\.isAudio).count
 
         // Missing songs get linked up as they turn up in the library.
-        library.$tracks
-            .dropFirst()
+        library.scanFinished
             .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {

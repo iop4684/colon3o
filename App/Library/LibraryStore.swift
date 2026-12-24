@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import Observation
 import SoulseekKit
 import UIKit
 import UniformTypeIdentifiers
@@ -6,37 +8,57 @@ import UniformTypeIdentifiers
 /// Everything under Documents/Music. The folder is visible in the Files app, so music can also
 /// be dropped in by hand; downloads and imports land there too.
 @MainActor
-final class LibraryStore: ObservableObject {
-    @Published private(set) var tracks: [Track] = []
-    @Published private(set) var albums: [Album] = []
-    @Published private(set) var items: [LibraryItem] = []
-    @Published private(set) var artists: [ArtistEntry] = []
-    @Published private(set) var isScanning = false
-    @Published private(set) var isImporting = false
+@Observable
+final class LibraryStore {
+    /// What the last scan found, replaced in one go. Views reach it through the properties below,
+    /// which all watch `scanRevision`: songs and albums count as equal when their id is, so watching
+    /// the lists themselves would miss edited titles.
+    private struct Contents {
+        var tracks: [Track] = []
+        var albums: [Album] = []
+        var items: [LibraryItem] = []
+        var artists: [ArtistEntry] = []
+        var tracksByID: [String: Track] = [:]
+        var albumsByID: [String: Album] = [:]
+        var albumByTrack: [String: Album] = [:]
+        var artistsByName: [String: ArtistEntry] = [:]
+    }
+    @ObservationIgnored private var storage = Contents()
+    private var contents: Contents {
+        _ = scanRevision
+        return storage
+    }
+    var tracks: [Track] { contents.tracks }
+    var albums: [Album] { contents.albums }
+    var items: [LibraryItem] { contents.items }
+    var artists: [ArtistEntry] { contents.artists }
+    private(set) var isScanning = false
+    private(set) var isImporting = false
     /// Bumped when cover art may have changed, so artwork views reload.
-    @Published private(set) var artworkRevision = 0
-    /// Bumped after every scan, so lookup tables built from `tracks` know when to rebuild.
+    private(set) var artworkRevision = 0
+    /// Bumped when a scan changed the library, so lookup tables built from `tracks` know when to rebuild.
     private(set) var scanRevision = 0
+    /// Sent after every scan, also one that found nothing new.
+    @ObservationIgnored let scanFinished = PassthroughSubject<Void, Never>()
 
     let root: URL
-    var onSharesChanged: (([LocalShare]) -> Void)?
+    @ObservationIgnored var onSharesChanged: (([LocalShare]) -> Void)?
 
-    private var cache: [String: CachedEntry] = [:]
-    private var rescanQueued = false
+    @ObservationIgnored private var cache: [String: CachedEntry] = [:]
+    @ObservationIgnored private var rescanQueued = false
     /// Songs whose cached tags must be read again on the next scan (after Edit Info, which keeps
     /// the file's date, so the cache can't tell on its own).
-    private var staleIDs: Set<String> = []
-    private var scanWaiters: [CheckedContinuation<Void, Never>] = []
-    private var rescanSoonScheduled = false
-    private var albumByTrack: [String: Album] = [:]
+    @ObservationIgnored private var staleIDs: Set<String> = []
+    @ObservationIgnored private var scanWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var rescanSoonScheduled = false
     /// Album id → its grouping key, as `AlbumMerges` stores them.
-    private var albumKeys: [String: String] = [:]
-    private var albumMerges = AlbumMerges.load()
-    private var tracksByID: [String: Track] = [:]
-    private var albumsByID: [String: Album] = [:]
+    @ObservationIgnored private var albumKeys: [String: String] = [:]
+    @ObservationIgnored private var albumMerges = AlbumMerges.load()
+    /// The merges what's shown was built with.
+    @ObservationIgnored private var shownMerges: AlbumMerges?
     /// A scan that suddenly found no songs at all, waiting to be confirmed by another.
-    private var suspiciousEmptyScans = 0
-    private var retryScheduled = false
+    @ObservationIgnored private var suspiciousEmptyScans = 0
+    @ObservationIgnored private var retryScheduled = false
 
     nonisolated private static var cacheURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -89,7 +111,7 @@ final class LibraryStore: ObservableObject {
 
     func bumpArtwork() { artworkRevision += 1 }
 
-    private var artworkRefreshScheduled = false
+    @ObservationIgnored private var artworkRefreshScheduled = false
     private func scheduleArtworkRefresh() {
         guard !artworkRefreshScheduled else { return }
         artworkRefreshScheduled = true
@@ -102,11 +124,11 @@ final class LibraryStore: ObservableObject {
 
     // MARK: Lookup
 
-    func track(id: String) -> Track? { tracksByID[id] }
-    func album(id: String) -> Album? { albumsByID[id] }
-    func album(containing track: Track) -> Album? { albumByTrack[track.id] }
+    func track(id: String) -> Track? { contents.tracksByID[id] }
+    func album(id: String) -> Album? { contents.albumsByID[id] }
+    func album(containing track: Track) -> Album? { contents.albumByTrack[track.id] }
 
-    func artist(named name: String) -> ArtistEntry? { artists.first { $0.name == name } }
+    func artist(named name: String) -> ArtistEntry? { contents.artistsByName[name] }
 
     /// The library song stored at a file URL (e.g. a finished download), if any.
     func track(at url: URL) -> Track? {
@@ -115,20 +137,20 @@ final class LibraryStore: ObservableObject {
         guard path.hasPrefix(rootPath) else { return nil }
         var relative = String(path.dropFirst(rootPath.count))
         if relative.hasPrefix("/") { relative.removeFirst() }
-        return tracksByID[relative]
+        return contents.tracksByID[relative]
     }
 
     /// Best artwork for a track: its own custom cover if one was set, else its album's when it
     /// has one, so covers stay consistent.
     func artwork(for track: Track) -> ArtworkSource {
         if customTrackArt.contains(track.id) { return .track(track) }
-        return albumByTrack[track.id].map { .album($0) } ?? .track(track)
+        return contents.albumByTrack[track.id].map { .album($0) } ?? .track(track)
     }
 
     // MARK: Custom artwork
 
     /// Songs with their own picked cover (albums don't need tracking: their override is found by key).
-    @Published private(set) var customTrackArt: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "customTrackArt") ?? [])
+    private(set) var customTrackArt: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "customTrackArt") ?? [])
 
     func setCustomArtwork(_ data: Data, for target: ArtworkTarget) async -> Bool {
         guard await ArtworkStore.shared.setOverride(data, for: target.source) else { return false }
@@ -150,7 +172,8 @@ final class LibraryStore: ObservableObject {
     }
 
     func hasCustomArtwork(_ target: ArtworkTarget) -> Bool {
-        ArtworkStore.hasOverride(for: target.source)
+        _ = artworkRevision  // looked up again when a picture is chosen or removed
+        return ArtworkStore.hasOverride(for: target.source)
     }
 
     // MARK: Lyrics files
@@ -237,28 +260,33 @@ final class LibraryStore: ObservableObject {
         }
         suspiciousEmptyScans = 0
         // Albums, artists and the lookup tables were built by the scan, off the main thread.
-        cache = result.cache
-        tracks = result.tracks
-        albums = result.albums
-        items = result.items
-        artists = result.artists
-        tracksByID = result.tracksByID
-        albumsByID = result.albumsByID
-        albumByTrack = result.albumByTrack
-        albumKeys = result.albumKeys
-        scanRevision += 1
+        // Most scans (each time the app opens, for one) find exactly what's shown already: nothing
+        // is replaced then, so no list is sorted or drawn again.
+        let changed = scanRevision == 0 || !result.sameFiles || shownMerges != result.merges
+        if changed {
+            cache = result.cache
+            shownMerges = result.merges
+            storage = Contents(tracks: result.tracks, albums: result.albums, items: result.items, artists: result.artists,
+                               tracksByID: result.tracksByID, albumsByID: result.albumsByID, albumByTrack: result.albumByTrack,
+                               artistsByName: Dictionary(result.artists.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first }))
+            albumKeys = result.albumKeys
+            scanRevision += 1
+        }
         isScanning = false
-        onSharesChanged?(result.shares)
+        if changed { onSharesChanged?(result.shares) }
+        scanFinished.send()
         // New folders may have brought cover files; let artwork views look again.
         Task {
             await ArtworkStore.shared.forgetFolderListings()
             self.artworkRevision += 1
         }
 
-        let snapshot = result.cache
-        Task.detached(priority: .background) {
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: Self.cacheURL, options: .atomic)
+        if changed {
+            let snapshot = result.cache
+            Task.detached(priority: .background) {
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    try? data.write(to: Self.cacheURL, options: .atomic)
+                }
             }
         }
 
@@ -294,6 +322,10 @@ final class LibraryStore: ObservableObject {
         var albumKeys: [String: String] = [:]
         /// The Music folder couldn't be listed at all.
         var listingFailed = false
+        /// Every file and tag is as it was in the cache the scan started from.
+        var sameFiles = false
+        /// The merges the albums were put together with.
+        var merges: AlbumMerges?
     }
 
     private nonisolated static func scan(root: URL, cache: [String: CachedEntry], merges: AlbumMerges) async -> ScanResult {
@@ -361,7 +393,9 @@ final class LibraryStore: ObservableObject {
             tracksByID: Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
             albumsByID: Dictionary(grouped.albums.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
             albumByTrack: albumByTrack,
-            albumKeys: grouped.keys)
+            albumKeys: grouped.keys,
+            sameFiles: newCache == cache,
+            merges: merges)
     }
 
     private struct FileEntry: Sendable {
@@ -674,7 +708,7 @@ final class LibraryStore: ObservableObject {
         + [UTType(filenameExtension: "flac"), UTType(filenameExtension: "lrc")].compactMap { $0 }
 }
 
-struct CachedEntry: Codable, Sendable {
+struct CachedEntry: Codable, Sendable, Equatable {
     let size: Int64
     let modified: Double
     let info: TrackInfo

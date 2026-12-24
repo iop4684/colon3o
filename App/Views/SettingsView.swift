@@ -2,12 +2,12 @@ import AppIntents
 import SwiftUI
 
 struct SettingsView: View {
-    @EnvironmentObject private var soulseek: SoulseekModel
-    @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var player: Player
+    @Environment(SoulseekModel.self) private var soulseek
+    @Environment(LibraryStore.self) private var library
+    @Environment(Player.self) private var player
     @EnvironmentObject private var lastfm: LastFM
     @EnvironmentObject private var spotify: SpotifyService
-    @EnvironmentObject private var router: AppRouter
+    @Environment(AppRouter.self) private var router
     @EnvironmentObject private var server: WiFiTransferServer
     @EnvironmentObject private var drive: GoogleDrive
     @EnvironmentObject private var backup: BackupService
@@ -16,6 +16,7 @@ struct SettingsView: View {
     @AppStorage(StorageView.lastTotalKey) private var storageTotal: Double = 0
 
     var body: some View {
+        @Bindable var router = router
         NavigationStack {
             Form {
                 Section {
@@ -146,7 +147,7 @@ struct SettingsRow: View {
 // MARK: Pages
 
 struct SoulseekSettings: View {
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
     @State private var username = ""
     @State private var password = ""
 
@@ -219,7 +220,7 @@ struct TransfersSettings: View {
 }
 
 struct LibrarySettings: View {
-    @EnvironmentObject private var library: LibraryStore
+    @Environment(LibraryStore.self) private var library
     @AppStorage(AppSettings.artworkLookupKey) private var artworkLookup = true
     @AppStorage(AppSettings.preferAppleArtworkKey) private var preferApple = true
     @AppStorage(AppSettings.lyricsLookupKey) private var lyricsLookup = true
@@ -267,9 +268,10 @@ struct LibrarySettings: View {
 }
 
 struct PlaybackSettings: View {
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
 
     var body: some View {
+        @Bindable var player = player
         Form {
             Section {
                 Toggle("Autoplay", isOn: $player.autoplay)
@@ -685,7 +687,7 @@ struct SoftwareUpdateSection: View {
 
 /// Live output details while bit-perfect mode is on.
 struct BitPerfectStatus: View {
-    @EnvironmentObject private var player: Player
+    @Environment(Player.self) private var player
 
     var body: some View {
         let output = player.output
@@ -709,7 +711,7 @@ struct BitPerfectStatus: View {
 }
 
 struct LogView: View {
-    @EnvironmentObject private var soulseek: SoulseekModel
+    @Environment(SoulseekModel.self) private var soulseek
 
     var body: some View {
         LogLines(log: soulseek.log)
