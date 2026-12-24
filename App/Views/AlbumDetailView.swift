@@ -225,6 +225,7 @@ struct AlbumDetailView: View {
                         .padding(.vertical, 10)
                 }
                 .buttonStyle(.plain)
+                .liftedRowBackground()
                 .contextMenu {
                     TrackMenuItems(tracks: [track]) { pendingDelete = $0 }
                 }
@@ -473,6 +474,7 @@ struct ArtistDetailView: View {
                             TrackRow(track: track).padding(.horizontal, 20).padding(.vertical, 6)
                         }
                         .buttonStyle(.plain)
+                        .liftedRowBackground()
                         .contextMenu { TrackMenuItems(tracks: [track]) { pendingDelete = $0 } }
                         Divider().padding(.leading, 80)
                     }

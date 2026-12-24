@@ -118,6 +118,7 @@ struct PlaylistsListContent: View {
             ForEach(playlists.playlists.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { playlist in
                 let tracks = playlists.tracks(of: playlist, in: library)
                 row(route: .user(playlist.id), name: playlist.name, tracks: tracks, symbol: nil)
+                    .liftedRowBackground()
                     .contextMenu {
                         ArtworkMenu(target: .playlist(playlist))
                         Button { player.play(tracks, fromPlaylist: playlist.id.uuidString) } label: {

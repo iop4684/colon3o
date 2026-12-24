@@ -176,6 +176,16 @@ struct TrackRow: View {
     }
 }
 
+extension View {
+    /// For full-width rows with a long-press menu. The pressed row is lifted over the page as it is
+    /// drawn, so without a background of its own whatever is behind shows through its text. Matches
+    /// the page, so it's only seen while lifted. Goes before `.contextMenu`.
+    func liftedRowBackground() -> some View {
+        background(Color(.systemBackground))
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
 /// Play next / queue / favourite / delete, shared by every list of songs.
 /// The player, for views that only run actions on it (play next, add to queue). Reaching it
 /// through here doesn't redraw the view whenever the player changes, which matters for long-press

@@ -533,6 +533,7 @@ struct LibraryView: View {
                 .padding(.vertical, 6)
         }
         .buttonStyle(.plain)
+        .liftedRowBackground()
         .contextMenu {
             TrackMenuItems(tracks: [track]) { pendingDelete = $0 }
         }
