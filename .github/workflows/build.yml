@@ -1,189 +1,69 @@
-name: CI/CD
-
-# colon3o's build. Every push to main or beta: protocol tests on Linux, then an unsigned IPA from
-# macOS, published as a GitHub Release named "<branch>-latest" (a pre-release for beta) that's
-# replaced on every build. Download colon3o.ipa straight from the release, or give LiveContainer /
-# SideStore its link:
-#   https://github.com/iop4684/colon3o/releases/download/beta-latest/colon3o.ipa
-#
-# Left out from the original colon3 workflow, since this fork has no use for them: signing with a
-# distribution certificate, the over-the-air install page and AltStore source on GitHub Pages,
-# Discord's SDK (fetched from a private repository) and the Google Drive client ID.
-
+name: Perf lab
+# Temporary: builds this branch and beta for the simulator, checks navigation, compares CPU time.
 on:
   push:
-    branches: [main, beta, listener]
-  workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+    branches: [perf-lab]
+concurrency: { group: perf-lab, cancel-in-progress: true }
 permissions:
   contents: read
-
 jobs:
-  test:
-    name: Protocol tests (Linux)
-    runs-on: ubuntu-latest
-    container: swift:6.0
+  lab:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: new, os: macos-26 }
+          - { side: old, os: macos-26 }
+          - { side: new, os: macos-15-intel }
+          - { side: old, os: macos-15-intel }
     steps:
       - uses: actions/checkout@v4
-      - name: Install zlib headers
-        run: apt-get update -qq && apt-get install -y -qq zlib1g-dev
-      - name: Test SoulseekKit
-        run: swift test --package-path Packages/SoulseekKit
-
-  build:
-    name: Build and publish IPA
-    needs: test
-    # Intel Macs while GitHub's Apple-chip ones are out of capacity (Nov 2026); back to macos-15 later.
-    runs-on: macos-15-intel
-    permissions:
-      contents: write
-    steps:
+        with: { path: lab }
       - uses: actions/checkout@v4
-
-      - name: Work out version numbers
-        id: version
-        run: |
-          version="$(sed -nE 's/^ *MARKETING_VERSION: *"?([^"]+)"?.*/\1/p' project.yml | head -1)"
-          channel=stable
-          if [[ "$GITHUB_REF" != refs/heads/main ]]; then channel=beta; fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "build=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          echo "Version $version (build $GITHUB_RUN_NUMBER, $channel)"
-
-      - name: Use the newest Xcode on the runner
-        # Xcode 26+ builds the native Liquid Glass mini player; older ones fall back to a floating pill.
+        if: matrix.side == 'old'
+        with: { path: app, ref: 6be950140aaeda692fcd4f3b4edf723f701bc14d }
+      - if: matrix.side == 'new'
+        run: cp -R lab app
+      - name: Generate
         run: |
           latest="$(find /Applications -maxdepth 1 -name 'Xcode_*.app' | grep -vi beta | sort -V | tail -1)"
-          if [ -n "$latest" ]; then sudo xcode-select -s "$latest/Contents/Developer"; fi
-          xcodebuild -version
-
-      - name: Generate project
-        run: |
-          brew install xcodegen
-          xcodegen generate
-
+          sudo xcode-select -s "$latest/Contents/Developer"; xcodebuild -version
+          brew install xcodegen >/dev/null
+          python3 lab/lab/patch.py app && cp -R lab/lab/UITests app/UITests
+          cd app && xcodegen generate
+          xcrun simctl list devices available | grep iPhone
       - name: Build
         run: |
+          cd app
+          dev=$(xcrun simctl list devices available | grep -E 'iPhone (17|16)' | tail -1 | grep -oE '[0-9A-F-]{36}')
+          echo "DEV=$dev" >> $GITHUB_ENV
           set -o pipefail
-          xcodebuild build \
-            -project colon3.xcodeproj \
-            -scheme colon3 \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            MARKETING_VERSION="${{ steps.version.outputs.version }}" \
-            CURRENT_PROJECT_VERSION="${{ steps.version.outputs.build }}" \
-            COLON3_CHANNEL="${{ steps.version.outputs.channel }}" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            | tee xcodebuild.log | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)" || true
-          # A failed build must stop here: it once left an empty colon3.app behind, which was
-          # published as a 514-byte IPA that LiveContainer couldn't install.
-          if ! grep -q "BUILD SUCCEEDED" xcodebuild.log; then
-            grep -E "error:" xcodebuild.log | sort -u | head -40
-            echo "::error::Build failed"
-            exit 1
-          fi
-          test -f build/Build/Products/Release-iphoneos/colon3.app/colon3
-
-      - name: Package IPA
+          xcodebuild build-for-testing -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$dev" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep -E "error:|error " build.log | sort -u | head -60; exit 1; }
+          grep "warning:" build.log | grep /App/ | sort -u | head -40
+      - name: Library
         run: |
-          mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/colon3.app Payload/
-          zip -qry colon3o.ipa Payload
-          # Never publish an IPA without the app in it.
-          test "$(stat -f%z colon3o.ipa 2>/dev/null || stat -c%s colon3o.ipa)" -gt 1000000
-
-      - name: Write the AltStore source
-        # An AltStore-style source (also read by SideStore and LiveContainer's Sources tab), published
-        # with the IPA so adding its link once is enough: each build shows up there as an update.
-        #   https://github.com/iop4684/colon3o/releases/download/beta-latest/altsource.json
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          BUILD: ${{ steps.version.outputs.build }}
-          CHANNEL: ${{ steps.version.outputs.channel }}
+          xcrun simctl boot $DEV; xcrun simctl bootstatus $DEV
+          xcrun simctl install $DEV app/build/Build/Products/Release-iphonesimulator/colon3.app
+          data=$(xcrun simctl get_app_container $DEV com.iop4684.colon3o data)
+          python3 lab/lab/library.py "$data/Documents/Music"
+      - name: Test
         run: |
-          python3 - <<'PY'
-          import datetime, json, os, subprocess
-          repo, ref, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_SHA"]
-          tag = f"{ref}-latest"
-          base = f"https://github.com/{repo}/releases/download/{tag}"
-          # The commit message comes from git, not the event payload.
-          message = subprocess.run(["git", "log", "-1", "--format=%s"], capture_output=True, text=True).stdout.strip()
-          channel = os.environ["CHANNEL"]
-          source = {
-              "name": "colon3o" + (" Beta" if channel == "beta" else ""),
-              "identifier": "com.iop4684.colon3o.source" + (".beta" if channel == "beta" else ""),
-              "sourceURL": f"{base}/altsource.json",
-              "subtitle": "Personal build of colon3",
-              "iconURL": f"https://raw.githubusercontent.com/{repo}/{sha}/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
-              "tintColor": "#E5484D",
-              "apps": [{
-                  "name": "colon3o",
-                  "bundleIdentifier": "com.iop4684.colon3o",
-                  "developerName": "iop4684",
-                  "subtitle": "Soulseek music player",
-                  "localizedDescription": "A personal modification of colon3 (AmineWallah/colon3).",
-                  "iconURL": f"https://raw.githubusercontent.com/{repo}/{sha}/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
-                  "tintColor": "#E5484D",
-                  "category": "entertainment",
-                  "appPermissions": {"entitlements": [], "privacy": {}},
-                  "versions": [{
-                      "version": os.environ["VERSION"],
-                      "buildVersion": os.environ["BUILD"],
-                      "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                      "localizedDescription": f"Build {os.environ['BUILD']} ({sha[:7]}): {message}",
-                      "downloadURL": f"{base}/colon3o.ipa",
-                      "size": os.path.getsize("colon3o.ipa"),
-                      "minOSVersion": "18.0",
-                  }],
-              }],
-              "news": [],
-          }
-          with open("altsource.json", "w") as f:
-              json.dump(source, f, indent=2, ensure_ascii=False)
-          PY
-          cat altsource.json
-
-      - name: Publish as the branch's latest release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-          BUILD: ${{ steps.version.outputs.build }}
-          CHANNEL: ${{ steps.version.outputs.channel }}
-        run: |
-          tag="${GITHUB_REF_NAME}-latest"
-          # The commit message comes from git, not the event payload, so it never becomes shell code.
-          message="$(git log -1 --format=%s)"
-          notes="Build $BUILD of colon3o $VERSION ($CHANNEL), from ${GITHUB_SHA:0:7}: $message
-
-          Install: download colon3o.ipa below, or give LiveContainer / SideStore this link:
-          https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/colon3o.ipa
-
-          Or add this source once (SideStore, LiveContainer's Sources tab) to get each build as an update:
-          https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/altsource.json"
-          args=()
-          if [ "$CHANNEL" = beta ]; then args+=(--prerelease); fi
-          # Replace the previous build: one release per branch, always the newest.
-          gh release delete "$tag" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
-          gh release create "$tag" colon3o.ipa altsource.json \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "colon3o $VERSION $CHANNEL (build $BUILD)" \
-            --notes "$notes" \
-            "${args[@]}"
-          echo "Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep build log on failure
-        if: failure()
+          mkdir -p shots
+          (i=0; while true; do xcrun simctl io $DEV screenshot --type=jpeg shots/$(printf %03d $i).jpg >/dev/null 2>&1; i=$((i+1)); sleep 1; done) & pid=$!
+          cd app
+          xcodebuild test-without-building -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$DEV" -derivedDataPath build -only-testing:NavUITests/NavTests/test1Works > test1.log 2>&1; r=$?
+          kill $pid
+          grep -E "error:|Test Case|Fatal" test1.log
+          xcodebuild test-without-building -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$DEV" -derivedDataPath build -skip-testing:NavUITests/NavTests/test1Works > test2.log 2>&1; s=$?
+          grep -E "error:|Test Case|measured" test2.log | sed 's/.*measured/measured/' | cut -c1-260
+          exit $((r+s))
+        shell: bash {0}
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: xcodebuild-log
-          path: xcodebuild.log
+          name: ${{ matrix.side }}-${{ matrix.os }}
+          path: |
+            shots
+            app/*.log
