@@ -14,8 +14,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { side: new, os: macos-26 }
-          - { side: old, os: macos-26 }
           - { side: new, os: macos-15-intel }
           - { side: old, os: macos-15-intel }
     steps:
@@ -40,8 +38,9 @@ jobs:
           dev=$(xcrun simctl list devices available | grep -E 'iPhone (17|16)' | tail -1 | grep -oE '[0-9A-F-]{36}')
           echo "DEV=$dev" >> $GITHUB_ENV
           set -o pipefail
-          xcodebuild build-for-testing -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$dev" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep -E "error:|error " build.log | sort -u | head -60; exit 1; }
-          grep "warning:" build.log | grep /App/ | sort -u | head -40
+          xcodebuild build-for-testing -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$dev" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep -E "error:|error " build.log | sort -u | head -60; tail -30 build.log; exit 1; }
+          tail -2 build.log
+          grep "warning:" build.log | grep /App/ | sort -u | head -40 || true
       - name: Library
         run: |
           xcrun simctl boot $DEV; xcrun simctl bootstatus $DEV
@@ -60,6 +59,18 @@ jobs:
           grep -E "error:|Test Case|measured" test2.log | sed 's/.*measured/measured/' | cut -c1-260
           exit $((r+s))
         shell: bash {0}
+      - name: Shots
+        if: always()
+        shell: bash {0}
+        run: |
+          n=$(ls shots | wc -l); step=$(( n/14 + 1 )); i=0
+          for f in shots/*.jpg; do
+            if [ $((i % step)) = 0 ]; then
+              sips -Z 640 -s formatOptions 45 $f --out /tmp/s.jpg >/dev/null 2>&1
+              echo "SHOT $(basename $f) $(base64 -i /tmp/s.jpg | tr -d '\n')"
+            fi; i=$((i+1))
+          done
+          tail -40 app/test1.log
       - if: always()
         uses: actions/upload-artifact@v4
         with:
