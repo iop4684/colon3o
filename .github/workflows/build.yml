@@ -10,7 +10,7 @@ jobs:
   lab:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    strategy:
+    strategy: &strategy
       fail-fast: false
       matrix:
         include:
@@ -18,7 +18,7 @@ jobs:
           - { side: old, os: macos-15 }
           - { side: new, os: macos-15-intel }
           - { side: old, os: macos-15-intel }
-    steps:
+    steps: &steps
       - uses: actions/checkout@v4
         with: { path: lab }
       - uses: actions/checkout@v4
@@ -76,7 +76,31 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.side }}-${{ matrix.os }}
+          name: ${{ github.job }}-${{ matrix.side }}-${{ matrix.os }}
           path: |
             shots
             app/*.log
+  lab2:
+    # GitHub drops a job that gets no Mac within 15 minutes; queue it again.
+    needs: lab
+    if: always() && needs.lab.result == 'cancelled'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy: *strategy
+    steps: *steps
+  lab3:
+    # GitHub drops a job that gets no Mac within 15 minutes; queue it again.
+    needs: lab2
+    if: always() && needs.lab2.result == 'cancelled'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy: *strategy
+    steps: *steps
+  lab4:
+    # GitHub drops a job that gets no Mac within 15 minutes; queue it again.
+    needs: lab3
+    if: always() && needs.lab3.result == 'cancelled'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy: *strategy
+    steps: *steps
