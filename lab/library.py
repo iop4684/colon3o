@@ -12,9 +12,19 @@ def flac(tags):
     for k,v in tags.items():
         e=f'{k}={v}'.encode(); c+=struct.pack('<I',len(e))+e
     return b'fLaC'+b'\0'+len(info).to_bytes(3,'big')+info+b'\x84'+len(c).to_bytes(3,'big')+c+audio
-for a in range(300):
-    title=f'{chr(65+a%26)} Album {a:03}'; artist=f'{chr(90-a//4%26)} Artist {a//4:02}'
-    d=root/title; d.mkdir(parents=True,exist_ok=True)
-    shutil.copy(here/f'covers/{a%24}.jpg',d/'cover.jpg')
-    for t in range(1,9):
-        (d/f'{t:02}.flac').write_bytes(flac({'TITLE':f'{chr(65+(a*7+t)%26)} Song {a:03}-{t}','ARTIST':artist,'ALBUMARTIST':artist,'ALBUM':title,'TRACKNUMBER':t,'DATE':2000+a%25}))
+def song(path,**tags):
+    p=root/path; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(flac({k.upper():v for k,v in tags.items()}))
+for a in range(14):
+    title=f'{chr(65+a)} Album {a:03}'; artist=f'{chr(90-a//2)} Artist {a//2:02}'
+    for t in range(1,6):
+        song(f'{title}/{t:02}.flac',title=f'{chr(65+(a*7+t)%26)} Song {a:03}-{t}',artist=artist,albumartist=artist,album=title,tracknumber=t,date=2000+a)
+    shutil.copy(here/f'covers/{a}.jpg',root/title/'cover.jpg')
+# A song file that can't be played between two good ones.
+song('Broken/01.flac',title='Good One',artist='Broken',albumartist='Broken',album='Aa Broken',tracknumber=1)
+song('Broken/03.flac',title='Good Three',artist='Broken',albumartist='Broken',album='Aa Broken',tracknumber=3)
+(root/'Broken/02.flac').write_bytes(b'not a flac file'*4000)
+# Japanese, with .lrc files in UTF-8 and Shift JIS.
+lrc='[00:01.00]心に穴が空いた\n[00:04.00]君の声が聞こえる\n[00:08.00]夜の向こうに消えていく\n[00:30.00]さよならだけが人生だ\n'
+for n,enc in ((1,'utf-8'),(2,'shift_jis')):
+    song(f'Aa Lyrics/0{n}.flac',title=f'歌 {enc}',artist='Lyrics',albumartist='Lyrics',album='Aa Lyrics',tracknumber=n)
+    (root/f'Aa Lyrics/0{n}.lrc').write_bytes(lrc.encode(enc))
