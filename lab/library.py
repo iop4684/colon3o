@@ -7,7 +7,7 @@ while True:
     pos+=4+size
     if head&128: break
 audio=base[pos:]
-def flac(tags):
+def flac(tags,audio=audio):
     c=struct.pack('<I',3)+b'lab'+struct.pack('<I',len(tags))
     for k,v in tags.items():
         e=f'{k}={v}'.encode(); c+=struct.pack('<I',len(e))+e
@@ -22,7 +22,10 @@ for a in range(14):
 # A song file that can't be played between two good ones.
 song('Broken/01.flac',title='Good One',artist='Broken',albumartist='Broken',album='Aa Broken',tracknumber=1)
 song('Broken/03.flac',title='Good Three',artist='Broken',albumartist='Broken',album='Aa Broken',tracknumber=3)
-(root/'Broken/02.flac').write_bytes(b'not a flac file'*4000)
+junk=b'not audio '*4000
+(root/'Broken/02.flac').write_bytes(flac(dict(TITLE='Bad Two',ARTIST='Broken',ALBUMARTIST='Broken',ALBUM='Aa Broken',TRACKNUMBER=2),junk))
+(root/'Dead').mkdir()
+(root/'Dead/01.flac').write_bytes(flac(dict(TITLE='Dead Song',ARTIST='Broken',ALBUMARTIST='Broken',ALBUM='Ab Dead',TRACKNUMBER=1),junk))
 # Japanese, with .lrc files in UTF-8 and Shift JIS.
 lrc='[00:01.00]心に穴が空いた\n[00:04.00]君の声が聞こえる\n[00:08.00]夜の向こうに消えていく\n[00:30.00]さよならだけが人生だ\n'
 for n,enc in ((1,'utf-8'),(2,'shift_jis')):

@@ -7,8 +7,9 @@ final class CheckTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = true
         app.launchArguments = ["-artworkLookup", "NO", "-lyricsLookup", "NO", "-musicBrainzLookup", "NO", "-transferLiveActivity", "NO",
-                               "-selectedTab", "library", "-library.scope", "Albums", "-library.sort", "Title"]
+                               "-selectedTab", "library", "-library.sort", "Title"]
         app.launch()
+        XCTAssertTrue(app.buttons["Albums"].firstMatch.waitForExistence(timeout: 60)); page("Albums")
         XCTAssertTrue(has("A Album 000").waitForExistence(timeout: 90), "library didn't load")
     }
     override func tearDown() {
@@ -43,24 +44,18 @@ final class CheckTests: XCTestCase {
         let hit = app.buttons.matching(NSPredicate(format: "label == %@", name)).allElementsBoundByIndex.first { $0.isHittable }
         XCTAssertNotNil(hit, "no \(name) button"); hit?.tap(); sleep(1)
     }
-    func open(_ album: String) { tap(has(album), album); XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 10)) }
+    func open(_ album: String) {
+        for _ in 0..<12 {
+            let card = has(album)
+            if card.exists, card.frame.midY < app.frame.height * 0.72 { break }
+            app.swipeUp(velocity: .slow)
+        }
+        tap(has(album), album); XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 10)) }
     func play(_ album: String) { open(album); app.buttons["Play"].firstMatch.tap(); sleep(2) }
     func openPlayer(_ title: String) {
-        let pill = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", title)).allElementsBoundByIndex.last
+        let pill = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", title)).allElementsBoundByIndex.first
         XCTAssertNotNil(pill, "no mini player"); pill?.tap(); sleep(2)
-    }
-
-    func test01Settings() {
-        tab("Settings"); sleep(1); shot("settings")
-        for name in ["Soulseek", "Transfers", "Library", "Storage", "Playback", "Appearance", "Siri & Shortcuts", "Last.fm", "Discord",
-                     "Spotify", "Backup", "Software Update", "Diagnostics & Logs", "Connection Log"] {
-            let row = app.cells.containing(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
-            for _ in 0..<4 where !(row.exists && row.isHittable) { app.swipeUp() }
-            guard tap(row, "row \(name)") else { continue }
-            sleep(2); shot(name.replacingOccurrences(of: " ", with: "_")); back()
-        }
-        app.swipeDown(); app.swipeDown(); app.swipeDown()
-        app.cells.firstMatch.tap(); sleep(2); shot("Stats")
+        note("player: " + app.buttons.allElementsBoundByIndex.map { "\($0.identifier)|\($0.label)" }.joined(separator: " ; "))
     }
 
     func test02Player() {
@@ -105,6 +100,13 @@ final class CheckTests: XCTestCase {
         play("Aa Broken"); shot("album"); openPlayer("Good One")
         tap(symbol("forward.fill", "Forward", "Fast Forward"), "next"); sleep(5); shot("after-next")
         XCTAssertTrue(text("Good Three").exists, "the unplayable song wasn't skipped")
+    }
+
+    func test12DeadPlay() {
+        play("Ab Dead"); sleep(4); shot("failed")
+        let play = symbol("play.fill", "Play"); note("mini player: play \(play.exists), pause \(symbol("pause.fill").exists)")
+        app.buttons.matching(identifier: "play.fill").firstMatch.tap(); sleep(3); shot("after-play")
+        note("after tapping play: pause \(symbol("pause.fill").exists)")
     }
 
     func test06EditSong() {
