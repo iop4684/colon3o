@@ -10,11 +10,15 @@ jobs:
   lab:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
+    outputs: &outputs
+      started: ${{ steps.started.outputs.started }}
     strategy: &strategy
       fail-fast: false
       matrix:
         os: [macos-15, macos-15-intel]
     steps: &steps
+      - id: started
+        run: echo started=yes >> $GITHUB_OUTPUT
       - uses: actions/checkout@v4
         with: { path: lab }
       - run: cp -R lab app
@@ -66,17 +70,47 @@ jobs:
             echo "SHOT $(basename $f) $(base64 -i /tmp/s.jpg | tr -d '\n')"
           done
   lab2:
-    # GitHub drops a job that gets no Mac within 15 minutes; queue it again.
+    # GitHub fails a job that gets no Mac within 15 minutes; queue it again if neither got one.
     needs: lab
-    if: always() && needs.lab.result == 'cancelled'
+    if: ${{ !cancelled() && needs.lab.result != 'success' && needs.lab.result != 'skipped' && needs.lab.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
+    outputs: *outputs
     strategy: *strategy
     steps: *steps
   lab3:
+    # GitHub fails a job that gets no Mac within 15 minutes; queue it again if neither got one.
     needs: lab2
-    if: always() && needs.lab2.result == 'cancelled'
+    if: ${{ !cancelled() && needs.lab2.result != 'success' && needs.lab2.result != 'skipped' && needs.lab2.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
+    outputs: *outputs
+    strategy: *strategy
+    steps: *steps
+  lab4:
+    # GitHub fails a job that gets no Mac within 15 minutes; queue it again if neither got one.
+    needs: lab3
+    if: ${{ !cancelled() && needs.lab3.result != 'success' && needs.lab3.result != 'skipped' && needs.lab3.outputs.started != 'yes' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    outputs: *outputs
+    strategy: *strategy
+    steps: *steps
+  lab5:
+    # GitHub fails a job that gets no Mac within 15 minutes; queue it again if neither got one.
+    needs: lab4
+    if: ${{ !cancelled() && needs.lab4.result != 'success' && needs.lab4.result != 'skipped' && needs.lab4.outputs.started != 'yes' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    outputs: *outputs
+    strategy: *strategy
+    steps: *steps
+  lab6:
+    # GitHub fails a job that gets no Mac within 15 minutes; queue it again if neither got one.
+    needs: lab5
+    if: ${{ !cancelled() && needs.lab5.result != 'success' && needs.lab5.result != 'skipped' && needs.lab5.outputs.started != 'yes' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    outputs: *outputs
     strategy: *strategy
     steps: *steps
