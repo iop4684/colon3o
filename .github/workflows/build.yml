@@ -9,7 +9,7 @@ permissions:
 jobs:
   lab:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     outputs: &outputs
       started: ${{ steps.started.outputs.started }}
     strategy: &strategy
@@ -49,8 +49,9 @@ jobs:
         shell: bash {0}
         run: |
           rm -rf /tmp/shots; mkdir -p /tmp/shots; cd app
-          xcodebuild test-without-building -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$DEV" -derivedDataPath build > test.log 2>&1; r=$?
-          grep -E "error:|Test Case|Fatal|^NOTE" test.log | cut -c1-3000
+          # The Intel Macs are several times slower: only the tests of suspected bugs there.
+          only=""; [ "$(uname -m)" = x86_64 ] && for t in test10SelectThenSwipe test07RenameKeepsFavorite test12DeadPlay test04Lyrics; do only="$only -only-testing:NavUITests/CheckTests/$t"; done
+          perl -e 'alarm 2100; exec @ARGV' xcodebuild test-without-building -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$DEV" -derivedDataPath build $only 2>&1 | tee test.log | grep --line-buffered -E "error: -|Test Case|Fatal|^NOTE" | cut -c1-3000; r=${PIPESTATUS[0]}
           exit $r
       - name: App log and crashes
         if: always()
@@ -74,7 +75,7 @@ jobs:
     needs: lab
     if: ${{ !cancelled() && needs.lab.result != 'success' && needs.lab.result != 'skipped' && needs.lab.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     outputs: *outputs
     strategy: *strategy
     steps: *steps
@@ -83,7 +84,7 @@ jobs:
     needs: lab2
     if: ${{ !cancelled() && needs.lab2.result != 'success' && needs.lab2.result != 'skipped' && needs.lab2.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     outputs: *outputs
     strategy: *strategy
     steps: *steps
@@ -92,7 +93,7 @@ jobs:
     needs: lab3
     if: ${{ !cancelled() && needs.lab3.result != 'success' && needs.lab3.result != 'skipped' && needs.lab3.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     outputs: *outputs
     strategy: *strategy
     steps: *steps
@@ -101,7 +102,7 @@ jobs:
     needs: lab4
     if: ${{ !cancelled() && needs.lab4.result != 'success' && needs.lab4.result != 'skipped' && needs.lab4.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     outputs: *outputs
     strategy: *strategy
     steps: *steps
@@ -110,7 +111,7 @@ jobs:
     needs: lab5
     if: ${{ !cancelled() && needs.lab5.result != 'success' && needs.lab5.result != 'skipped' && needs.lab5.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     outputs: *outputs
     strategy: *strategy
     steps: *steps
