@@ -8,6 +8,7 @@ final class CheckTests: XCTestCase {
         continueAfterFailure = true
         app.launchArguments = ["-artworkLookup", "NO", "-lyricsLookup", "NO", "-musicBrainzLookup", "NO", "-transferLiveActivity", "NO",
                                "-selectedTab", "library", "-library.sort", "Title"]
+        if name.contains("test12") { app.launchArguments += ["-autoplay", "NO"] }
         app.launch()
         XCTAssertTrue(app.buttons["Albums"].firstMatch.waitForExistence(timeout: 60)); page("Albums")
         XCTAssertTrue(has("A Album 000").waitForExistence(timeout: 90), "library didn't load")
@@ -88,11 +89,11 @@ final class CheckTests: XCTestCase {
 
     func test04Lyrics() {
         play("Aa Lyrics"); openPlayer("歌 utf-8")
-        tap(symbol("quote.bubble", "Quote Bubble"), "lyrics button"); sleep(4); shot("utf8")
-        XCTAssertTrue(text("心に穴が空いた").exists, "no lyrics (UTF-8 .lrc)")
-        note("texts: " + app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
-        tap(symbol("forward.fill", "Forward", "Fast Forward"), "next"); sleep(4); shot("sjis")
-        XCTAssertTrue(text("心に穴が空いた").exists, "Shift JIS .lrc isn't readable")
+        tap(symbol("pause.fill", "Pause"), "pause")
+        tap(symbol("quote.bubble", "Quote Bubble"), "lyrics button")
+        XCTAssertTrue(text("心に穴が空いた").waitForExistence(timeout: 120), "no lyrics (UTF-8 .lrc)"); shot("utf8")
+        tap(symbol("forward.fill", "Forward", "Fast Forward"), "next"); sleep(1); tap(symbol("pause.fill", "Pause"), "pause")
+        sleep(3); XCTAssertTrue(text("心に穴が空いた").waitForExistence(timeout: 60), "Shift JIS .lrc isn't readable"); shot("sjis")
         note("texts sjis: " + app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
     }
 
@@ -104,9 +105,8 @@ final class CheckTests: XCTestCase {
 
     func test12DeadPlay() {
         play("Ab Dead"); sleep(4); shot("failed")
-        let play = symbol("play.fill", "Play"); note("mini player: play \(play.exists), pause \(symbol("pause.fill").exists)")
-        app.buttons.matching(identifier: "play.fill").firstMatch.tap(); sleep(3); shot("after-play")
-        note("after tapping play: pause \(symbol("pause.fill").exists)")
+        XCTAssertTrue(text("Dead Song").exists)
+        tap(symbol("play.fill"), "play"); sleep(4); shot("after-play")  // the log must say it was tried again
     }
 
     func test06EditSong() {

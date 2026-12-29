@@ -9,7 +9,7 @@ permissions:
 jobs:
   lab:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 140
     outputs: &outputs
       started: ${{ steps.started.outputs.started }}
     strategy: &strategy
@@ -49,9 +49,7 @@ jobs:
         shell: bash {0}
         run: |
           rm -rf /tmp/shots; mkdir -p /tmp/shots; cd app
-          # The Intel Macs are several times slower: only the tests of suspected bugs there.
-          only=""; [ "$(uname -m)" = x86_64 ] && for t in test10SelectThenSwipe test07RenameKeepsFavorite test12DeadPlay test04Lyrics; do only="$only -only-testing:NavUITests/CheckTests/$t"; done
-          perl -e 'alarm 2100; exec @ARGV' xcodebuild test-without-building -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$DEV" -derivedDataPath build $only 2>&1 | tee test.log | grep --line-buffered -E "error: -|Test Case|Fatal|^NOTE" | cut -c1-3000; r=${PIPESTATUS[0]}
+          perl -e 'alarm 4500; exec @ARGV' xcodebuild test-without-building -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$DEV" -derivedDataPath build 2>&1 | tee test.log | grep --line-buffered -E "error: -|Test Case|Fatal|^NOTE" | cut -c1-3000; r=${PIPESTATUS[0]}
           exit $r
       - name: App log and crashes
         if: always()
@@ -60,7 +58,7 @@ jobs:
           ls -la ~/Library/Logs/DiagnosticReports | grep -i colon3
           for f in $(ls ~/Library/Logs/DiagnosticReports/colon3* 2>/dev/null | head -3); do head -c 9000 "$f"; echo; done
           data=$(xcrun simctl get_app_container $DEV com.iop4684.colon3o data)
-          tail -60 "$data/Library/Caches/Diagnostics/session.log"
+          tail -90 "$data/Library/Caches/Diagnostics/session.log"
           xcrun simctl spawn $DEV log show --last 40m --style compact --predicate 'process == "colon3" AND (messageType == error OR messageType == fault)' 2>/dev/null | cut -c1-400 | sed -E 's/^[0-9: .-]+//; s/\[[0-9]+:[0-9a-f]+\]//; s/0x[0-9a-f]+/0x/g' | sort | uniq -c | sort -rn | head -60
       - name: Shots
         if: always()
@@ -75,7 +73,7 @@ jobs:
     needs: lab
     if: ${{ !cancelled() && needs.lab.result != 'success' && needs.lab.result != 'skipped' && needs.lab.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 140
     outputs: *outputs
     strategy: *strategy
     steps: *steps
@@ -84,7 +82,7 @@ jobs:
     needs: lab2
     if: ${{ !cancelled() && needs.lab2.result != 'success' && needs.lab2.result != 'skipped' && needs.lab2.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 140
     outputs: *outputs
     strategy: *strategy
     steps: *steps
@@ -93,7 +91,7 @@ jobs:
     needs: lab3
     if: ${{ !cancelled() && needs.lab3.result != 'success' && needs.lab3.result != 'skipped' && needs.lab3.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 140
     outputs: *outputs
     strategy: *strategy
     steps: *steps
@@ -102,7 +100,7 @@ jobs:
     needs: lab4
     if: ${{ !cancelled() && needs.lab4.result != 'success' && needs.lab4.result != 'skipped' && needs.lab4.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 140
     outputs: *outputs
     strategy: *strategy
     steps: *steps
@@ -111,7 +109,7 @@ jobs:
     needs: lab5
     if: ${{ !cancelled() && needs.lab5.result != 'success' && needs.lab5.result != 'skipped' && needs.lab5.outputs.started != 'yes' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 140
     outputs: *outputs
     strategy: *strategy
     steps: *steps

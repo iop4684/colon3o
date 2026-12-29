@@ -31,3 +31,8 @@ lrc='[00:01.00]心に穴が空いた\n[00:04.00]君の声が聞こえる\n[00:08
 for n,enc in ((1,'utf-8'),(2,'shift_jis')):
     song(f'Aa Lyrics/0{n}.flac',title=f'歌 {enc}',artist='Lyrics',albumartist='Lyrics',album='Aa Lyrics',tracknumber=n)
     (root/f'Aa Lyrics/0{n}.lrc').write_bytes(lrc.encode(enc))
+# A chosen cover (Change Artwork) for E Album 004, to see that it survives a rename.
+import hashlib
+md5=lambda t:hashlib.md5(t.encode()).hexdigest()
+over=root.parent.parent/'Library/Application Support/ArtworkOverrides'; over.mkdir(parents=True,exist_ok=True)
+shutil.copy(here/'covers/13.jpg',over/(md5('album:'+md5('artist:x artist 02|e album 004'))+'.img'))
