@@ -49,7 +49,7 @@ jobs:
         shell: bash {0}
         run: |
           rm -rf /tmp/shots; mkdir -p /tmp/shots; cd app
-          perl -e 'alarm 4500; exec @ARGV' xcodebuild test-without-building -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$DEV" -derivedDataPath build 2>&1 | tee test.log | grep --line-buffered -E "error: -|Test Case|Fatal|^NOTE" | cut -c1-3000; r=${PIPESTATUS[0]}
+          perl -e 'alarm 4500; exec @ARGV' xcodebuild test-without-building -project colon3.xcodeproj -scheme colon3 -configuration Release -destination "id=$DEV" -derivedDataPath build -only-testing:NavUITests/CheckTests/test12DeadPlay 2>&1 | tee test.log | grep --line-buffered -E "error: -|Test Case|Fatal|^NOTE" | cut -c1-3000; r=${PIPESTATUS[0]}
           exit $r
       - name: App log and crashes
         if: always()

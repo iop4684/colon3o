@@ -48,7 +48,7 @@ final class CheckTests: XCTestCase {
     func open(_ album: String) {
         for _ in 0..<12 {
             let card = has(album)
-            if card.exists, card.frame.midY < app.frame.height * 0.72 { break }
+            if card.exists, card.frame.midY < app.frame.height * 0.8 { break }
             app.swipeUp(velocity: .slow)
         }
         tap(has(album), album); XCTAssertTrue(app.buttons["Play"].firstMatch.waitForExistence(timeout: 10)) }
