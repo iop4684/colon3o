@@ -267,6 +267,8 @@ private struct LibraryHome: View {
             .onAppear { if pages.highlighted == nil { pages.highlighted = scope } }
             .onChange(of: scope) { _, newScope in
                 if !pages.selection.isEmpty { pages.selection.removeAll() }
+                // Artists and playlists can't be selected, and have no Done button to leave with.
+                if pages.selecting, newScope == .artists || newScope == .playlists { pages.endSelection() }
                 withAnimation(.snappy(duration: 0.3)) { pages.highlighted = newScope }
             }
             .sensoryFeedback(.selection, trigger: scope)

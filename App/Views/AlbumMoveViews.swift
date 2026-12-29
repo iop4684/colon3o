@@ -11,6 +11,22 @@ enum AlbumMove {
         if years.count == 1, let year = years.first { tags[.year] = String(year) }
         return tags
     }
+
+    /// Once `old`'s songs have been retagged: the album they're in now gets its star and chosen
+    /// cover, which are kept by album id, and that comes from the album's name.
+    @MainActor
+    static func carryOver(from old: Album, in library: LibraryStore, favorites: FavoritesStore) async {
+        guard let new = old.tracks.compactMap({ library.album(containing: $0) }).first(where: { $0.id != old.id }) else { return }
+        let oldIsGone = library.album(id: old.id) == nil
+        if favorites.isFavorite(old) {
+            favorites.set(new, favorite: true)
+            if oldIsGone { favorites.set(old, favorite: false) }
+        }
+        guard ArtworkStore.hasOverride(for: .album(old)) else { return }
+        await ArtworkStore.shared.copyOverride(from: .album(old), to: .album(new))
+        if oldIsGone { await ArtworkStore.shared.removeOverride(for: .album(old)) }
+        library.bumpArtwork()
+    }
 }
 
 /// The sheet for an AlbumRequest: pick the album, then the files are retagged.
@@ -90,6 +106,8 @@ struct AlbumRequestSheet: View {
         }
         if !writes.isEmpty {
             await library.reread(writes.map(\.0))
+            // The album may have a new id now that all its songs have an album artist.
+            await AlbumMove.carryOver(from: target, in: library, favorites: favorites)
             player.refreshTracks(from: library)
         }
 

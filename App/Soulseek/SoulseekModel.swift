@@ -251,7 +251,13 @@ final class SoulseekModel {
         reconnectIfNeeded()
     }
 
+    /// Set by Disconnect, until you log in again (also after a restart), so coming back to the app
+    /// or to a network doesn't quietly reconnect.
+    var isSignedOut: Bool { UserDefaults.standard.bool(forKey: Self.signedOutKey) }
+    private static let signedOutKey = "soulseek.signedOut"
+
     func reconnectIfNeeded() {
+        guard !isSignedOut else { return }
         switch connection {
         case .disconnected, .failed:
             guard hasCredentials, let password = Keychain.load(account: username) else { return }
@@ -263,7 +269,10 @@ final class SoulseekModel {
 
     func logIn(username: String, password: String) {
         let trimmed = username.trimmingCharacters(in: .whitespaces)
+        // The saved password does for the same account.
+        let password = password.isEmpty && trimmed == self.username ? Keychain.load(account: trimmed) ?? "" : password
         guard !trimmed.isEmpty, !password.isEmpty else { return }
+        UserDefaults.standard.set(false, forKey: Self.signedOutKey)
         if trimmed != self.username { Keychain.delete(account: self.username) }
         self.username = trimmed
         UserDefaults.standard.set(trimmed, forKey: "username")
@@ -272,6 +281,8 @@ final class SoulseekModel {
     }
 
     func logOut() {
+        UserDefaults.standard.set(true, forKey: Self.signedOutKey)
+        retry?.cancel()
         client.disconnect()
     }
 
@@ -488,7 +499,7 @@ final class SoulseekModel {
             albumTagsForDownloads[username + "\n" + file.path] = Dictionary(uniqueKeysWithValues: tags.map { ($0.key.rawValue, $0.value) })
             UserDefaults.standard.set(albumTagsForDownloads, forKey: "missing.albumTags")
         }
-        client.download(username: username, file: file, folderName: album.folder.lastPathComponent)
+        client.download(username: username, file: file, libraryFolder: library.relativePath(of: album.folder))
     }
 
     /// The tags that decide which album a song lands in, as the album's songs have them. An empty

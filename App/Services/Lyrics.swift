@@ -202,8 +202,7 @@ actor LyricsService {
     /// A sidecar .lrc (or plain text saved as .lrc) next to the song.
     nonisolated static func localLyrics(at url: URL) -> Lyrics? {
         guard let data = try? Data(contentsOf: url) else { return nil }
-        let text = String(decoding: data, as: UTF8.self)
-            .replacingOccurrences(of: "\u{FEFF}", with: "")
+        let text = Self.text(from: data).replacingOccurrences(of: "\u{FEFF}", with: "")
         let synced = parseLRC(text)
         if !synced.isEmpty { return .synced(synced) }
         // No timestamps: show it as plain text, minus LRC tags like [ar:…].
@@ -211,6 +210,22 @@ actor LyricsService {
             .filter { !($0.hasPrefix("[") && $0.hasSuffix("]")) }
         let trimmed = lines.drop(while: { $0.trimmingCharacters(in: .whitespaces).isEmpty })
         return trimmed.isEmpty ? nil : .plain(Array(trimmed))
+    }
+
+    /// A .lrc file's text. Most are UTF-8, but Japanese ones are often Shift JIS (or EUC-JP), and
+    /// some are UTF-16 or Western Windows files.
+    nonisolated static func text(from data: Data) -> String {
+        if let text = String(data: data, encoding: .utf8) { return text }
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]),
+           let text = String(data: data, encoding: .utf16) { return text }
+        // Text read as the wrong one of the two is full of half-width katakana, or has no kana.
+        let windowsJapanese = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.dosJapanese.rawValue)))
+        let japanese = [windowsJapanese, .japaneseEUC].compactMap { String(data: data, encoding: $0) }
+            .filter { $0.unicodeScalars.contains { (0x3041...0x30FA).contains($0.value) } }
+            .map { text in (text, text.unicodeScalars.lazy.filter { (0xFF61...0xFF9F).contains($0.value) }.count) }
+        if let best = japanese.min(by: { $0.1 < $1.1 }) { return best.0 }
+        return String(data: data, encoding: .windowsCP1252) ?? String(decoding: data, as: UTF8.self)
     }
 
     /// First line of a .lrc this app saved after fetching it, so it can tell those from files you added.

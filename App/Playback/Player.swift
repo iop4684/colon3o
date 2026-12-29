@@ -588,7 +588,12 @@ final class Player {
     }
 
     func resume() {
-        guard let backend, current != nil else { return }
+        guard let backend else {
+            // The last song couldn't be played, which let go of the backend: Play tries it again.
+            loadCurrent(autoplay: true)
+            return
+        }
+        guard current != nil else { return }
         advanceWhenAutoplayReady = false
         let session = AVAudioSession.sharedInstance()
         // The background keeper may have switched the session to mix-with-others; take it back.
@@ -819,12 +824,15 @@ final class Player {
         maybeScrobble(force: true)
         closeListening(natural: true)
         if repeatMode == .one {
-            // Each time round counts as a new listen.
+            // Each time round counts as a new listen, and a new scrobble.
             listened = 0
+            startedAt = Date()
+            scrobbled = false
             countedPlay = false
             listenClosed = false
             seek(to: 0)
             resume()
+            if let current { scrobbler?.nowPlaying(current) }
         } else {
             next()
         }

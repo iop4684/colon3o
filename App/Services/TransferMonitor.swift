@@ -85,7 +85,7 @@ final class TransferMonitor {
         let moving = activeDownloads.filter { $0.state == .transferring || $0.state == .starting }
         let sending = uploads.filter { $0.state == .transferring }
         let busy = !activeDownloads.isEmpty || !sending.isEmpty || soulseek.isImportingPlaylist
-        let seeding = isSeeding && soulseek.hasCredentials
+        let seeding = isSeeding && soulseek.hasCredentials && !soulseek.isSignedOut
 
         // Seeding: stay logged in even if the server or network dropped us.
         if seeding, !soulseek.isLoggedIn, Date().timeIntervalSince(lastReconnect) > 60 {

@@ -94,6 +94,7 @@ enum TagWriter {
         }
         _ = try fileManager.replaceItemAt(url, withItemAt: copy)
         if let date { try? fileManager.setAttributes([.modificationDate: date], ofItemAtPath: url.path) }
+        RetaggedFiles.add(url)
     }
 
     /// Whether the file now reads back with the new values (removed tags aren't checked: the
