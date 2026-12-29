@@ -110,6 +110,33 @@ struct BackupFile: Codable {
     }
 }
 
+/// Songs retagged since they were last copied to Google Drive, by their path in the Music folder.
+/// Neither the size (the tags' padding takes up the change) nor the date of the file shows it.
+enum RetaggedFiles {
+    private static let key = "backup.retagged"
+    private static let lock = NSLock()
+
+    static var paths: Set<String> { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
+
+    static func add(_ url: URL) {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let root = documents.appendingPathComponent("Music", isDirectory: true).standardizedFileURL.path + "/"
+        let path = url.standardizedFileURL.path
+        guard path.hasPrefix(root) else { return }
+        change { $0.insert(String(path.dropFirst(root.count))) }
+    }
+
+    static func remove(_ path: String) { change { $0.remove(path) } }
+
+    private static func change<T>(_ edit: (inout Set<String>) -> T) {
+        lock.lock()
+        defer { lock.unlock() }
+        var all = paths
+        _ = edit(&all)
+        UserDefaults.standard.set(Array(all), forKey: key)
+    }
+}
+
 /// Backs colon3 up to Google Drive (or a file) and restores it.
 ///
 /// A restore brings back playlists, favourites, stats and settings straight away. Songs that
@@ -437,7 +464,8 @@ final class BackupService: ObservableObject {
 
         let root = library.root
         let files = await Task.detached(priority: .utility) { Self.localMusicFiles(in: root) }.value
-        let todo = files.filter { manifest.files[$0.path]?.size != $0.size }
+        let retagged = RetaggedFiles.paths
+        let todo = files.filter { manifest.files[$0.path]?.size != $0.size || retagged.contains($0.path) }
         guard !todo.isEmpty else {
             saveManifest(manifest)
             return
@@ -455,7 +483,15 @@ final class BackupService: ObservableObject {
                 // The file changed (new tags or artwork): replace the copy.
                 try? await drive.delete(old.fileID)
             }
-            let id = try await drive.upload(file.url, named: file.name, in: parent, size: file.size, cellular: useCellular)
+            // Unmarked first, so an edit made during the upload counts for the next backup.
+            RetaggedFiles.remove(file.path)
+            let id: String
+            do {
+                id = try await drive.upload(file.url, named: file.name, in: parent, size: file.size, cellular: useCellular)
+            } catch {
+                if retagged.contains(file.path) { RetaggedFiles.add(file.url) }
+                throw error
+            }
             manifest.files[file.path] = BackupFile.MusicFile(path: file.path, fileID: id, size: file.size)
             sent += file.size
             if number % 10 == 9 { saveManifest(manifest) }

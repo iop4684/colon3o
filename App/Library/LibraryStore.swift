@@ -109,6 +109,13 @@ final class LibraryStore {
         }
     }
 
+    /// A file's or folder's path inside the Music folder ("" for the Music folder itself).
+    func relativePath(of url: URL) -> String {
+        let rootPath = root.standardizedFileURL.path, path = url.standardizedFileURL.path
+        if path == rootPath { return "" }
+        return path.hasPrefix(rootPath + "/") ? String(path.dropFirst(rootPath.count + 1)) : url.lastPathComponent
+    }
+
     func bumpArtwork() { artworkRevision += 1 }
 
     @ObservationIgnored private var artworkRefreshScheduled = false

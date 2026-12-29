@@ -79,7 +79,7 @@ struct ConnectionBanner: View {
             Label(message, systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.orange)
         case .disconnected:
-            Label(soulseek.hasCredentials ? "Disconnected" : "Log in under Settings to search Soulseek",
+            Label(soulseek.hasCredentials ? "Disconnected. Log in again under Settings." : "Log in under Settings to search Soulseek",
                   systemImage: "person.crop.circle.badge.exclamationmark")
                 .foregroundStyle(.secondary)
         }

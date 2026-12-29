@@ -201,6 +201,15 @@ actor ArtworkStore {
         return true
     }
 
+    /// An album's id comes from its name: when Edit Info renames it, its chosen cover follows.
+    func copyOverride(from old: ArtworkSource, to new: ArtworkSource) {
+        let source = Self.overrideURL(for: old), target = Self.overrideURL(for: new)
+        guard FileManager.default.fileExists(atPath: source.path), !FileManager.default.fileExists(atPath: target.path),
+              (try? FileManager.default.copyItem(at: source, to: target)) != nil else { return }
+        Self.forgetOverrideState(new)
+        invalidate(new)
+    }
+
     func removeOverride(for source: ArtworkSource) {
         try? FileManager.default.removeItem(at: Self.overrideURL(for: source))
         Self.forgetOverrideState(source)

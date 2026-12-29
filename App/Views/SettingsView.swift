@@ -151,6 +151,11 @@ struct SoulseekSettings: View {
     @State private var username = ""
     @State private var password = ""
 
+    /// The account whose password is already saved, so it needn't be typed to log in again.
+    private var hasSavedPassword: Bool {
+        username.trimmingCharacters(in: .whitespaces) == soulseek.username && soulseek.hasCredentials
+    }
+
     var body: some View {
         Form {
             Section {
@@ -163,12 +168,12 @@ struct SoulseekSettings: View {
                 TextField("Username", text: $username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                SecureField("Password", text: $password)
+                SecureField(hasSavedPassword ? "Saved Password" : "Password", text: $password)
                 Button(soulseek.isLoggedIn ? "Reconnect" : "Log In") {
                     soulseek.logIn(username: username, password: password)
                     password = ""
                 }
-                .disabled(username.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+                .disabled(username.trimmingCharacters(in: .whitespaces).isEmpty || (password.isEmpty && !hasSavedPassword))
                 if soulseek.isLoggedIn {
                     Button("Disconnect", role: .destructive) {
                         Confirm.ask("Disconnect from Soulseek?", message: "Searches, downloads and sharing stop until you log in again.",

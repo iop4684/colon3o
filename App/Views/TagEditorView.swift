@@ -35,6 +35,7 @@ struct TagEditorView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(Player.self) private var player
     @EnvironmentObject private var completeness: AlbumCompletenessStore
+    @EnvironmentObject private var favorites: FavoritesStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var values: [TagField: String] = [:]
@@ -155,10 +156,13 @@ struct TagEditorView: View {
         let files = editable
         saving = true
         failure = nil
-        // A new album name or album artist gives the album a new id; carry its tracklist over.
+        // A new album name or album artist gives the album a new id; carry its tracklist, star and
+        // chosen cover over.
+        var renamed: [Album] = []
         if changes[.album] != nil || changes[.albumArtist] != nil {
             for album in Set(files.compactMap { library.album(containing: $0) }) {
                 completeness.albumWillChange(album, editing: files)
+                if Set(files.map(\.id)).isSuperset(of: album.tracks.map(\.id)) { renamed.append(album) }
             }
         }
         Task {
@@ -172,6 +176,7 @@ struct TagEditorView: View {
                 }
             }
             await library.reread(files)
+            for album in renamed { await AlbumMove.carryOver(from: album, in: library, favorites: favorites) }
             player.refreshTracks(from: library)
             saving = false
             if failed.isEmpty {

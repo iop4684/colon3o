@@ -331,6 +331,14 @@ final class StatsStore {
         for (day, seconds) in incoming.days {
             stored.days[day] = max(stored.days[day] ?? 0, seconds)
         }
+        for (key, theirs) in incoming.playlists ?? [:] {
+            var stat = stored.playlists?[key] ?? PlaylistStat()
+            stat.seconds = max(stat.seconds, theirs.seconds)
+            stat.starts = max(stat.starts, theirs.starts)
+            if let played = theirs.lastPlayed, played > (stat.lastPlayed ?? .distantPast) { stat.lastPlayed = played }
+            if stored.playlists == nil { stored.playlists = [:] }
+            stored.playlists?[key] = stat
+        }
         var totals = stored.totals
         totals.downloadedBytes = max(totals.downloadedBytes, incoming.totals.downloadedBytes)
         totals.downloadedFiles = max(totals.downloadedFiles, incoming.totals.downloadedFiles)
@@ -358,6 +366,8 @@ final class StatsStore {
         var result = current
         result.plays = max(current.plays, other.plays)
         result.seconds = max(current.seconds, other.seconds)
+        if let listens = other.fullListens { result.fullListens = max(current.fullListens ?? 0, listens) }
+        if let skips = other.skips { result.skips = max(current.skips ?? 0, skips) }
         if let played = other.lastPlayed, played > (current.lastPlayed ?? .distantPast) { result.lastPlayed = played }
         if result.album == nil { result.album = other.album }
         return result
